@@ -4,7 +4,7 @@
   "id": "wecom-bridge",
   "publisher": "wqliang",
   "name": "WeCom Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "企业微信智能机器人（API 长连接）× Orca worktree 双向桥：运行结果推送到企微，企微消息注入 agent 终端",
   "author": {
     "name": "wqliang",
@@ -61,6 +61,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     },
     {
       "kind": "terminal:read"

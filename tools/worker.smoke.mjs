@@ -19,6 +19,7 @@ const check = (name, cond, extra = '') => {
 // ---------------------------------------------------------------- 假 WebSocket
 const sentFrames = [];
 let incoming = null;      // 触发服务端推送
+const wsByBot = new Map(); // bot_id -> FakeWS 实例（多 bot 隔离验证用）
 let midSeq = 0;
 
 class FakeWS {
@@ -27,12 +28,17 @@ class FakeWS {
   constructor(url) {
     this.url = url;
     this.readyState = FakeWS.OPEN;
+    this.botId = null;
     incoming = this;
     setTimeout(() => this.onopen && this.onopen(), 0);
   }
   send(raw) {
     const f = JSON.parse(raw);
     sentFrames.push(f);
+    if (f.cmd === 'aibot_subscribe' && f.body?.bot_id) {
+      this.botId = f.body.bot_id;
+      wsByBot.set(this.botId, this);
+    }
     // 照抄官方 SDK 的处理方式：认证/心跳响应与回执都**没有 cmd**，只有 req_id + errcode
     const ack = (reqId) => setTimeout(() => this.onmessage && this.onmessage({
       data: JSON.stringify({ headers: { req_id: reqId }, errcode: 0, errmsg: 'ok' }),
@@ -54,6 +60,8 @@ const store = new Map();
 const secrets = new Map();
 const sentText = [];          // {terminalId, text}
 const notifications = [];
+const agentLaunches = [];      // agent.launch 调用记录
+const agentResumes = [];       // agent.resume 调用记录
 
 const WORKSPACES = [
   { id: 'ws-a', kind: 'worktree', name: 'fix-login-bug', path: 'C:/repo/wt-a', branch: 'fix/login', status: { state: 'working' } },
@@ -113,6 +121,25 @@ const orca = {
         case 'terminal.focus':
           activeWs = OWNER[params.terminalId] ?? activeWs;
           return { focused: true };
+        case 'agent.launch': {
+          // 后台起 agent，返回一个新 terminalId（纳入 t-* 体系，便于 sendText 复用）
+          const tid = `t-agent-${++midSeq}`;
+          OWNER[tid] = params.workspaceId;
+          if (!TERMINALS[params.workspaceId]) TERMINALS[params.workspaceId] = [];
+          TERMINALS[params.workspaceId].push({ id: tid, title: `agent:${params.agent}` });
+          agentLaunches.push({ ...params, terminalId: tid });
+          return { terminalId: tid };
+        }
+        case 'agent.resume': {
+          const tid = `t-resume-${++midSeq}`;
+          OWNER[tid] = params.workspaceId;
+          if (!TERMINALS[params.workspaceId]) TERMINALS[params.workspaceId] = [];
+          TERMINALS[params.workspaceId].push({ id: tid, title: 'resumed' });
+          agentResumes.push({ ...params, terminalId: tid });
+          return { terminalId: tid, started: true };
+        }
+        case 'agent.listSessions':
+          return { sessions: [{ sessionId: 'sess-1', title: '上次会话', agent: 'claude', workspaceId: params.workspaceId, updatedAt: Date.now(), messageCount: 3, totalTokens: 100, running: false }], truncated: false };
         case 'terminal.sendText': {
           // 复刻 1.4.269 的真实约束：只允许当前聚焦 worktree 的终端
           if (OWNER[params.terminalId] !== activeWs) {
@@ -151,16 +178,19 @@ async function main() {
   check('订阅了 3 个事件', ['workspace.created', 'workspace.removed', 'agent.status.changed'].every((e) => handlers.events.has(e)));
 
   console.log('配置与连接');
-  const bad = await act('saveConfig', { botSecret: 's3cret' });
+  // v1.1.0：迁移会给全新配置建一个空 default bot → 用 updateBot 填 BotID
+  const added = await act('updateBot', { key: 'default', label: '工作助手', botId: 'bot-1' });
+  check('updateBot 成功', added.ok === true, JSON.stringify(added));
+  const bad = await act('saveBotSecret', { key: 'default', botSecret: 's3cret' });
   check('密钥库可用时保存 Secret 成功', bad.ok === true, JSON.stringify(bad));
   await act('saveConfig', {
-    botId: 'bot-1', gateway: 'wss://openws.work.weixin.qq.com',
+    gateway: 'wss://openws.work.weixin.qq.com',
     template: '{{workspace}} · {{state}}\n{{summary}}',
     heartbeatMs: 60,
   });
-  const conn = await act('connect');
+  const conn = await act('connect', { botKey: 'default' });
   await wait(160);   // 心跳间隔设为 60ms，等至少一次心跳发出
-  check('连接返回 ok', conn.ok === true);
+  check('连接返回 ok', conn.ok === true, JSON.stringify(conn));
   const sub = lastSent('aibot_subscribe');
   check('发出 aibot_subscribe', !!sub, '未捕获订阅帧');
   check('订阅带 bot_id 与 secret', sub?.body?.bot_id === 'bot-1' && sub?.body?.secret === 's3cret');
@@ -168,7 +198,8 @@ async function main() {
 
   const state = await request('bridge.state', undefined);
   check('无 cmd 的订阅回执也能进入 CONNECTED', state.status === 'CONNECTED', state.status);
-  check('secretSet=true', state.secretSet === true);
+  check('bots 数组含该 bot 且状态为 CONNECTED', state.bots?.find((b) => b.key === 'default')?.status === 'CONNECTED', JSON.stringify(state.bots));
+  check('secretSet 按 botKey 索引', state.secretSet?.default === true, JSON.stringify(state.secretSet));
 
   const ping = lastSent('ping');
   check('心跳用 cmd=ping 且带 req_id', ping?.headers?.req_id?.startsWith('ping'), JSON.stringify(ping));
@@ -324,6 +355,115 @@ async function main() {
   await wait(30);
   const noBind = lastSent('aibot_respond_msg')?.body?.stream?.content ?? '';
   check('提示尚未绑定', /尚未绑定/.test(noBind), noBind);
+
+  console.log('agent 型绑定（阶段④）');
+  // 用全新会话 single:agent-user，绑定为 agent 型（target.kind='agent'）
+  const agentBind = await act('addBinding', {
+    botKey: 'default', chatKey: 'single:agent-user', workspaceId: 'ws-a', workspaceName: 'fix-login-bug',
+    targetKind: 'agent', agent: 'claude',
+  });
+  check('agent 型绑定成功', agentBind.ok === true, JSON.stringify(agentBind));
+  let agentBinding = (await request('bridge.state')).bindings.find((b) => b.chatKey === 'single:agent-user');
+  check('绑定落点标记为 agent 型', agentBinding?.target?.kind === 'agent' && !agentBinding?.terminalId, JSON.stringify(agentBinding?.target));
+
+  const launchBefore = agentLaunches.length;
+  const agentTextBefore = sentText.length;
+  incoming.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'agent-req-1' },
+    body: {
+      msgid: 'agent-in-1', msgtype: 'text', chattype: 'single',
+      from: { userid: 'agent-user' }, text: { content: '帮我看下登录bug' },
+    },
+  }) });
+  await wait(60);
+  check('首次投递触发 agent.launch', agentLaunches.length === launchBefore + 1, JSON.stringify(agentLaunches.at(-1)));
+  check('agent.launch 带 workspace/agent/prompt', agentLaunches.at(-1)?.workspaceId === 'ws-a'
+    && agentLaunches.at(-1)?.agent === 'claude' && agentLaunches.at(-1)?.prompt === '帮我看下登录bug',
+    JSON.stringify(agentLaunches.at(-1)));
+  check('首条 prompt 不重复 sendText', sentText.length === agentTextBefore);
+  agentBinding = (await request('bridge.state')).bindings.find((b) => b.chatKey === 'single:agent-user');
+  check('launch 后 terminalId 回填绑定', agentBinding?.terminalId === agentLaunches.at(-1)?.terminalId, JSON.stringify(agentBinding));
+
+  // 第二条消息走已回填的 terminalId，不再 launch
+  incoming.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'agent-req-2' },
+    body: {
+      msgid: 'agent-in-2', msgtype: 'text', chattype: 'single',
+      from: { userid: 'agent-user' }, text: { content: '继续' },
+    },
+  }) });
+  await wait(40);
+  check('后续消息不再 launch', agentLaunches.length === launchBefore + 1);
+  check('后续消息走 sendText 注入代管终端', sentText.at(-1)?.terminalId === agentLaunches.at(-1)?.terminalId && sentText.at(-1)?.text === '继续',
+    JSON.stringify(sentText.at(-1)));
+
+  // sessionId 恢复历史会话
+  const resumeBind = await act('addBinding', {
+    botKey: 'default', chatKey: 'single:resume-user', workspaceId: 'ws-b', workspaceName: 'vue-spa-migration',
+    targetKind: 'agent', agent: 'claude', sessionId: 'sess-1',
+  });
+  check('带 sessionId 的 agent 绑定成功', resumeBind.ok === true, JSON.stringify(resumeBind));
+  const resumeBefore = agentResumes.length;
+  incoming.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'resume-req-1' },
+    body: {
+      msgid: 'resume-in-1', msgtype: 'text', chattype: 'single',
+      from: { userid: 'resume-user' }, text: { content: '接着上次做' },
+    },
+  }) });
+  await wait(60);
+  check('带 sessionId 首次走 agent.resume', agentResumes.length === resumeBefore + 1 && agentResumes.at(-1)?.sessionId === 'sess-1',
+    JSON.stringify(agentResumes.at(-1)));
+  check('resume 后消息以 sendText 投递', sentText.at(-1)?.text === '接着上次做', JSON.stringify(sentText.at(-1)));
+
+  console.log('多 bot 并行连接与隔离（阶段①②核心）');
+  const addCi = await act('addBot', { key: 'ci', label: 'CI 通知', botId: 'bot-ci' });
+  check('新增第二个 bot 成功', addCi.ok === true, JSON.stringify(addCi));
+  const ciSecret = await act('saveBotSecret', { key: 'ci', botSecret: 'ci-s3cret' });
+  check('第二 bot 独立 Secret 保存成功', ciSecret.ok === true, JSON.stringify(ciSecret));
+  check('两 bot Secret 各自分键', secrets.get('wecom.botSecret.default') === 's3cret' && secrets.get('wecom.botSecret.ci') === 'ci-s3cret');
+
+  const connCi = await act('connect', { botKey: 'ci' });
+  await wait(30);
+  check('第二 bot 连接成功', connCi.ok === true, JSON.stringify(connCi));
+  const st2 = await request('bridge.state');
+  check('两个 bot 同时 CONNECTED', st2.bots?.length === 2 && st2.bots.every((b) => b.status === 'CONNECTED'), JSON.stringify(st2.bots));
+  check('每个 bot 各自发出订阅帧', !!wsByBot.get('bot-1') && !!wsByBot.get('bot-ci'), [...wsByBot.keys()].join(','));
+  const subCi = sentFrames.find((f) => f.cmd === 'aibot_subscribe' && f.body?.bot_id === 'bot-ci');
+  check('CI bot 订阅带自己的 secret', subCi?.body?.secret === 'ci-s3cret');
+
+  // 同一 chat 在 default 下已绑 ws-a/ws-b，CI bot 下绑定互不串
+  const ciBind = await act('addBinding', { botKey: 'ci', chatKey: 'group:g1', workspaceId: 'ws-c', workspaceName: 'stream-sdk-docs' });
+  check('CI bot 下同会话可独立绑定', ciBind.ok === true, JSON.stringify(ciBind));
+  const st3 = await request('bridge.state');
+  const dBindings = st3.bindings.filter((b) => b.botKey === 'default' && b.chatKey === 'group:g1');
+  const ciBindings = st3.bindings.filter((b) => b.botKey === 'ci' && b.chatKey === 'group:g1');
+  check('default 下绑定数不受 CI 影响', dBindings.length === 1 && dBindings[0].workspaceId === 'ws-a', `default=${dBindings.length}`);
+  check('CI 下只有自己的绑定', ciBindings.length === 1 && ciBindings[0].workspaceId === 'ws-c', JSON.stringify(ciBindings));
+  check('两个 bot 的短号互不冲突', ciBindings[0].shortCode === 1 && dBindings.some((b) => b.shortCode === 1));
+
+  // 来源 bot 由连接层注入：CI 连接收到消息，只投到 CI 的 ws-c，不碰 default 的 ws-a/ws-b
+  const beforeMulti = sentText.length;
+  const ciWs = wsByBot.get('bot-ci');
+  ciWs.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'ci-req-1' },
+    body: { msgid: 'ci-in-1', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: 'CI 任务' } },
+  }) });
+  await wait(40);
+  check('CI 消息只注入自己的绑定终端 ws-c', sentText.length === beforeMulti + 1 && sentText.at(-1)?.terminalId === 't-c', JSON.stringify(sentText.at(-1)));
+  const ciResp = [...sentFrames].reverse().find((f) => f.cmd === 'aibot_respond_msg');
+  check('CI 回执走 CI 连接（req_id 透传）', ciResp?.headers?.req_id === 'ci-req-1');
+
+  // 跨 bot 指纹隔离：default 下推过的内容，用 CI bot 引用不应命中
+  const cross = await act('debugResolveQuote', { botKey: 'ci', text: 'vue-spa-migration · 已完成' });
+  check('跨 bot 引用指纹不串线', cross.workspaceId === null || cross.workspaceId === undefined, JSON.stringify(cross));
+
+  // 断开其中一个 bot，另一个不受影响
+  await act('disconnect', { botKey: 'ci' });
+  const st4 = await request('bridge.state');
+  check('断开 CI 后 default 仍 CONNECTED',
+    st4.bots?.find((b) => b.key === 'default')?.status === 'CONNECTED' && st4.bots?.find((b) => b.key === 'ci')?.status === 'DISCONNECTED',
+    JSON.stringify(st4.bots));
 
   deactivate();
   await wait(10);

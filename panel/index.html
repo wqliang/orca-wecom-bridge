@@ -54,39 +54,63 @@
 <div id="warnArea"></div>
 
 <div class="card">
-  <h2>连接配置</h2>
-  <div class="row"><label>网关</label><input id="gateway" type="text"></div>
-  <div class="row"><label>BotID</label><input id="botId" type="text" placeholder="智能机器人配置页获取"></div>
-  <div class="row"><label>Secret</label><input id="botSecret" type="password" placeholder="留空表示不修改">
-    <span id="secretMark" class="hint">未设置</span></div>
-  <div class="row"><label>ACL（userid）</label><input id="acl" type="text" placeholder="逗号分隔，留空=引导模式"></div>
-  <div class="row">
-    <button class="primary" id="btnSave">保存</button>
-    <button id="btnConnect">连接</button>
-    <button class="ghost" id="btnDisconnect">断开</button>
+  <h2>机器人连接（可配置多个 bot）</h2>
+  <table>
+    <thead><tr><th>机器人</th><th>BotID</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody id="botRows"></tbody>
+  </table>
+  <div class="row" style="margin-top:8px">
+    <input id="newBotKey" type="text" placeholder="key：如 default / ci（字母数字）" style="max-width:150px">
+    <input id="newBotLabel" type="text" placeholder="名称：工作助手">
+    <input id="newBotId" type="text" placeholder="BotID">
+    <button class="primary" id="btnAddBot">添加</button>
   </div>
-  <div class="hint">Secret 存于插件加密 secrets 文件（不落明文）；心跳 30s，重连指数退避至 60s 封顶。</div>
+  <div id="botEditor" class="hint" style="display:none">
+    编辑 <b id="editBotLabel"></b>：
+    <input id="editBotId" type="text" placeholder="BotID" style="max-width:200px">
+    <input id="editSecret" type="password" placeholder="Secret（留空不改）" style="max-width:200px">
+    <button id="btnSaveBot">保存</button>
+    <button id="btnConnectBot">连接</button>
+    <button class="ghost" id="btnRemoveBot">删除</button>
+  </div>
+  <div class="row"><label>网关</label><input id="gateway" type="text"></div>
+  <div class="row"><label>ACL（userid）</label><input id="acl" type="text" placeholder="逗号分隔，留空=引导模式"></div>
+  <div class="row"><button class="primary" id="btnSave">保存全局设置</button>
+    <button class="ghost" id="btnDisconnectAll">断开全部</button></div>
+  <div class="hint">每个 bot 一条独立长连接，Secret 按 bot 分键存入系统密钥库；心跳 30s，指数退避至 60s 封顶。</div>
   <div class="err" id="err1"></div>
 </div>
 
 <div class="card">
   <h2>会话绑定（企微 ↔ worktree）</h2>
   <table>
-    <thead><tr><th>企微会话</th><th>#</th><th>worktree</th><th>终端</th><th>操作</th></tr></thead>
+    <thead><tr><th>机器人</th><th>企微会话</th><th>#</th><th>worktree</th><th>落点</th><th>操作</th></tr></thead>
     <tbody id="bindingRows"></tbody>
   </table>
   <div class="row" style="margin-top:8px">
+    <select id="selBot" style="max-width:150px"><option value="">机器人…</option></select>
     <input id="chatKey" type="text" placeholder="会话：single:userid 或 group:chatid">
   </div>
   <div class="row">
     <select id="selWs"><option value="">worktree…</option></select>
-    <select id="selTerm"><option value="">终端（默认第一个）</option></select>
-    <button class="primary" id="btnAdd">绑定</button>
+    <select id="selTargetKind" style="max-width:110px">
+      <option value="terminal">终端</option><option value="agent">Agent</option>
+    </select>
   </div>
+  <div class="row" id="terminalRow">
+    <select id="selTerm"><option value="">终端（默认第一个）</option></select>
+  </div>
+  <div class="row" id="agentRow" style="display:none">
+    <select id="selAgent" style="max-width:130px"><option value="claude">claude</option><option value="codex">codex</option>
+      <option value="gemini">gemini</option><option value="codebuddy">codebuddy</option></select>
+    <select id="selSession"><option value="">新会话（不恢复历史）</option></select>
+  </div>
+  <div class="row"><button class="primary" id="btnAdd">绑定</button></div>
   <div class="row">
     <input id="testText" type="text" placeholder="测试注入文本，默认 ping from WeCom bridge">
     <button class="ghost" id="btnTest">测试注入</button>
   </div>
+  <div class="hint">「终端」= 直接注入 shell；「Agent」= 代管一个后台 agent 会话，企微消息成为它的对话输入。原生 chat UI pane 无法被注入。</div>
   <div class="hint">未知 chatid 时，先在群里 @机器人 发一条消息，从引导回复里取会话标识。</div>
   <div class="err" id="err2"></div>
 </div>
@@ -125,18 +149,22 @@
 
   const DEMO = {
     'bridge.state': async () => ({
-      ok: true, status: 'CONNECTED', statusDetail: 'req_id 4a19c8e2…',
+      ok: true, status: 'CONNECTED',
+      bots: [
+        { key: 'default', label: '工作助手', botId: 'ww-aibot-demo', status: 'CONNECTED', statusDetail: '', connectedAt: Date.now() - 3600000 },
+        { key: 'ci', label: 'CI 通知', botId: 'ww-aibot-ci', status: 'UNCONFIGURED', statusDetail: '缺少 Secret', connectedAt: 0 },
+      ],
       config: {
-        gateway: 'wss://openws.work.weixin.qq.com', botId: 'ww-aibot-demo', acl: [],
+        gateway: 'wss://openws.work.weixin.qq.com', activeBot: 'default', acl: [],
         push: { workspaceCreated: true, agentDone: true, agentRunning: false },
         template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令',
         resultLines: 40, stealFocus: true,
       },
-      secretSet: true, secretsProtection: 'os-keyring', canFocus: true, activeWorkspaceId: 'ws-a',
+      secretSet: { default: true, ci: false }, secretsProtection: 'os-keyring', canFocus: true, activeWorkspaceId: 'ws-a',
       bindings: [
-        { chatKey: 'single:johnny', shortCode: 1, workspaceId: 'ws-a', workspaceName: 'fix-login-bug', terminalId: 't-4f21' },
-        { chatKey: 'group:wr123', shortCode: 1, workspaceId: 'ws-b', workspaceName: 'vue-spa-migration', terminalId: 't-8c02' },
-        { chatKey: 'group:wr123', shortCode: 2, workspaceId: 'ws-a', workspaceName: 'fix-login-bug', terminalId: 't-4f21' },
+        { botKey: 'default', chatKey: 'single:johnny', shortCode: 1, workspaceId: 'ws-a', workspaceName: 'fix-login-bug', terminalId: 't-4f21', target: { kind: 'terminal' } },
+        { botKey: 'default', chatKey: 'group:wr123', shortCode: 1, workspaceId: 'ws-b', workspaceName: 'vue-spa-migration', terminalId: 't-8c02', target: { kind: 'terminal' } },
+        { botKey: 'ci', chatKey: 'group:wr123', shortCode: 1, workspaceId: 'ws-c', workspaceName: 'stream-sdk-docs', terminalId: 't-agent-1', target: { kind: 'agent', agent: 'claude' } },
       ],
       workspaces: [
         { id: 'ws-a', name: 'fix-login-bug', branch: 'fix/login', path: '/repo/wt-a', kind: 'worktree', state: 'working' },
@@ -144,7 +172,9 @@
         { id: 'ws-c', name: 'stream-sdk-docs', branch: 'docs/sdk', path: '/repo/wt-c', kind: 'worktree', state: 'inactive' },
       ],
     }),
-    'bridge.action': async () => ({ ok: true }),
+    'bridge.action': async (input) => input?.action === 'listSessions'
+      ? { ok: true, sessions: [{ id: 'sess-1', title: '上次会话', agent: 'claude' }], truncated: false }
+      : { ok: true },
   };
 
   async function req(name, input) {
@@ -154,12 +184,14 @@
   const act = (action, params) => req('bridge.action', { action, params: params || {} });
 
   let STATE = null;
+  let editingBot = null;
 
   const statusClass = (s) => s === 'CONNECTED' ? 'ok'
     : (s === 'CONNECTING' || s === 'RECONNECTING') ? 'warn'
     : (s === 'AUTH_FAILED' || s === 'UNCONFIGURED') ? 'bad' : '';
 
   function setErr(id, r) { $(id).textContent = r && r.ok ? '' : (r && r.error) || '操作失败'; }
+  const labelOf = (key) => (STATE?.config?.bots || []).find((b) => b.key === key)?.label || key;
 
   function renderWarnings(s) {
     const out = [];
@@ -170,6 +202,13 @@
       out.push('当前宿主不支持 terminal.focus（可能是无头 serve）：只有正在前台聚焦的 worktree 能接收企微指令。');
     }
     $('warnArea').innerHTML = out.map((t) => '<div class="warnbox">' + esc(t) + '</div>').join('');
+  }
+
+  function uptime(c) {
+    const t = c.connectedAt || c.lastConnectedAt;
+    if (!t) return '—';
+    const s = Math.floor((Date.now() - t) / 1000);
+    return s < 60 ? s + 's' : (s < 3600 ? Math.floor(s / 60) + 'm' : Math.floor(s / 3600) + 'h');
   }
 
   async function refresh() {
@@ -191,12 +230,10 @@
     STATE = r;
     $('status').textContent = (demo ? 'DEMO · ' : '') + r.status;
     $('status').className = 'status ' + statusClass(r.status);
-    $('detail').textContent = r.statusDetail || '—';
+    $('detail').textContent = (r.bots || []).map((b) => `${b.label}:${b.status}`).join(' · ') || '—';
     $('activeWs').textContent = r.activeWorkspaceId || '（未聚焦）';
     $('gateway').value = r.config.gateway || '';
-    $('botId').value = r.config.botId || '';
     $('acl').value = (r.config.acl || []).join(', ');
-    $('secretMark').textContent = r.secretSet ? '已设置' : '未设置';
     $('template').value = r.config.template || '';
     $('resultLines').value = r.config.resultLines || 40;
     $('swFocus').classList.toggle('on', r.config.stealFocus !== false);
@@ -205,37 +242,58 @@
     }
     renderWarnings(r);
 
+    // 机器人表：每 bot 一行状态徽标
+    const bots = r.bots || [];
+    $('botRows').innerHTML = bots.map((b) => {
+      const set = r.secretSet && r.secretSet[b.key];
+      return '<tr>'
+        + '<td>' + esc(b.label) + ' <span class="code">' + esc(b.key) + '</span></td>'
+        + '<td class="code">' + esc(b.botId || '—') + (set ? ' ✓' : ' (无Secret)') + '</td>'
+        + '<td><span class="status ' + statusClass(b.status) + '">' + esc(b.status) + '</span>'
+        + (b.connectedAt ? ' <span class="hint">' + uptime(b) + '</span>' : '') + '</td>'
+        + '<td><button class="ghost" data-bot="' + esc(b.key) + '" data-bot-act="edit">配置</button> '
+        + '<button class="ghost" data-bot="' + esc(b.key) + '" data-bot-act="conn">连接</button> '
+        + '<button class="ghost" data-bot="' + esc(b.key) + '" data-bot-act="stop">断开</button></td>'
+        + '</tr>';
+    }).join('') || '<tr><td colspan="4" class="hint">尚未配置机器人</td></tr>';
+
+    // 机器人下拉（绑定表单 + 短号作用域）
+    const prevBot = $('selBot').value || r.config.activeBot || '';
+    $('selBot').innerHTML = '<option value="">机器人…</option>' + bots.map((b) =>
+      '<option value="' + esc(b.key) + '">' + esc(b.label) + '</option>').join('');
+    if (prevBot && bots.some((b) => b.key === prevBot)) $('selBot').value = prevBot;
+
     const active = r.activeWorkspaceId;
     const rows = (r.bindings || []).map((b) => {
       const isActive = b.workspaceId === active;
+      const kind = b.target?.kind || 'terminal';
       return '<tr>'
+        + '<td>' + esc(labelOf(b.botKey)) + '</td>'
         + '<td class="code">' + esc(b.chatKey) + '</td>'
         + '<td>' + esc(b.shortCode) + '</td>'
         + '<td><span class="tag">' + esc(b.workspaceName) + '</span>' + (isActive ? ' <span class="tag active">前台</span>' : '') + '</td>'
-        + '<td class="code">' + esc(b.terminalId || '∅') + '</td>'
+        + '<td class="code">' + (kind === 'agent' ? 'agent:' + esc(b.target?.agent || 'claude') : esc(b.terminalId || '∅')) + '</td>'
         + '<td>'
-        + '<button class="ghost" data-act="test" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">测试</button> '
-        + '<button class="ghost" data-act="active" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">设为活跃</button> '
-        + '<button class="ghost" data-act="unbind" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">解绑</button>'
+        + '<button class="ghost" data-act="test" data-bot="' + esc(b.botKey) + '" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">测试</button> '
+        + '<button class="ghost" data-act="active" data-bot="' + esc(b.botKey) + '" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">活跃</button> '
+        + '<button class="ghost" data-act="unbind" data-bot="' + esc(b.botKey) + '" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">解绑</button>'
         + '</td></tr>';
     }).join('');
-    $('bindingRows').innerHTML = rows || '<tr><td colspan="5" class="hint">暂无绑定</td></tr>';
+    $('bindingRows').innerHTML = rows || '<tr><td colspan="6" class="hint">暂无绑定</td></tr>';
 
+    const prevWs = $('selWs').value;
     $('selWs').innerHTML = '<option value="">worktree…</option>' + (r.workspaces || []).map((w) =>
       '<option value="' + esc(w.id) + '">' + esc(w.name) + (w.state ? ' · ' + esc(w.state) : '') + '</option>').join('');
+    if (prevWs && (r.workspaces || []).some((w) => w.id === prevWs)) $('selWs').value = prevWs;
     if (!$('chatKey').value && (r.bindings || [])[0]) $('chatKey').value = r.bindings[0].chatKey;
   }
 
   $('btnSave').onclick = async () => {
-    const secret = $('botSecret').value;
     const r = await act('saveConfig', {
       gateway: $('gateway').value.trim(),
-      botId: $('botId').value.trim(),
       acl: $('acl').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-      ...(secret ? { botSecret: secret } : {}),
     });
     setErr('err1', r);
-    if (r && r.ok) $('botSecret').value = '';
     refresh();
   };
 
@@ -252,19 +310,93 @@
     refresh();
   };
 
-  $('btnConnect').onclick = async () => { setErr('err1', await act('connect')); refresh(); };
-  $('btnDisconnect').onclick = async () => { setErr('err1', await act('disconnect')); refresh(); };
+  $('btnAddBot').onclick = async () => {
+    const key = $('newBotKey').value.trim();
+    const r = await act('addBot', { key, label: $('newBotLabel').value.trim(), botId: $('newBotId').value.trim() });
+    setErr('err1', r);
+    if (r && r.ok) { $('newBotKey').value = ''; $('newBotLabel').value = ''; $('newBotId').value = ''; }
+    refresh();
+  };
+
+  // bot 表行内操作：编辑 / 连接 / 断开
+  $('botRows').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-bot-act]');
+    if (!btn) return;
+    const { bot: key, botAct } = btn.dataset;
+    if (botAct === 'edit') {
+      editingBot = key;
+      const b = (STATE?.bots || []).find((x) => x.key === key) || {};
+      $('editBotLabel').textContent = b.label || key;
+      $('editBotId').value = b.botId || '';
+      $('editSecret').value = '';
+      $('botEditor').style.display = '';
+      return;
+    }
+    if (botAct === 'conn') setErr('err1', await act('connect', { botKey: key }));
+    if (botAct === 'stop') setErr('err1', await act('disconnect', { botKey: key }));
+    refresh();
+  });
+
+  $('btnSaveBot').onclick = async () => {
+    if (!editingBot) return;
+    const botId = $('editBotId').value.trim();
+    let r = await act('updateBot', { key: editingBot, botId });
+    if (r && r.ok && $('editSecret').value) {
+      r = await act('saveBotSecret', { key: editingBot, botSecret: $('editSecret').value });
+    }
+    setErr('err1', r);
+    if (r && r.ok) { $('editSecret').value = ''; $('botEditor').style.display = 'none'; editingBot = null; }
+    refresh();
+  };
+
+  $('btnConnectBot').onclick = async () => {
+    if (!editingBot) return;
+    setErr('err1', await act('connect', { botKey: editingBot }));
+    refresh();
+  };
+
+  $('btnRemoveBot').onclick = async () => {
+    if (!editingBot) return;
+    setErr('err1', await act('removeBot', { key: editingBot }));
+    $('botEditor').style.display = 'none'; editingBot = null;
+    refresh();
+  };
+
+  $('btnDisconnectAll').onclick = async () => { setErr('err1', await act('disconnect')); refresh(); };
+
+  // 目标类型切换：终端 / Agent
+  $('selTargetKind').onchange = async () => {
+    const isAgent = $('selTargetKind').value === 'agent';
+    $('terminalRow').style.display = isAgent ? 'none' : '';
+    $('agentRow').style.display = isAgent ? '' : 'none';
+    if (isAgent) {
+      const wsId = $('selWs').value;
+      if (!wsId) return;
+      const r = await act('listSessions', { workspaceId: wsId });
+      const sessions = (r && r.sessions) || [];
+      $('selSession').innerHTML = '<option value="">新会话（不恢复历史）</option>' + sessions.map((s) =>
+        '<option value="' + esc(s.id) + '">' + esc(s.title || s.id) + (s.agent ? ' · ' + esc(s.agent) : '') + '</option>').join('');
+    }
+  };
 
   $('btnAdd').onclick = async () => {
     const chatKey = $('chatKey').value.trim();
     const workspaceId = $('selWs').value;
-    if (!chatKey || !workspaceId) { $('err2').textContent = '需要会话标识 + worktree'; return; }
+    const botKey = $('selBot').value;
+    if (!chatKey || !workspaceId || !botKey) { $('err2').textContent = '需要机器人 + 会话标识 + worktree'; return; }
     const ws = (STATE && STATE.workspaces || []).find((w) => w.id === workspaceId);
-    const r = await act('addBinding', {
-      chatKey, workspaceId,
-      workspaceName: ws && ws.name,
-      terminalId: $('selTerm').value || undefined,
-    });
+    const isAgent = $('selTargetKind').value === 'agent';
+    const params = {
+      botKey, chatKey, workspaceId, workspaceName: ws && ws.name,
+      targetKind: isAgent ? 'agent' : 'terminal',
+    };
+    if (isAgent) {
+      params.agent = $('selAgent').value;
+      if ($('selSession').value) params.sessionId = $('selSession').value;
+    } else {
+      params.terminalId = $('selTerm').value || undefined;
+    }
+    const r = await act('addBinding', params);
     setErr('err2', r);
     refresh();
   };
@@ -274,7 +406,7 @@
     const workspaceId = $('selWs').value;
     if (!chatKey && !workspaceId) { $('err2').textContent = '先填会话标识或选 worktree'; return; }
     const r = await act('testInject', {
-      chatKey, workspaceId,
+      botKey: $('selBot').value || undefined, chatKey, workspaceId,
       text: $('testText').value.trim() || undefined,
     });
     $('err2').textContent = r && r.ok
@@ -286,11 +418,12 @@
   $('bindingRows').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-act]');
     if (!btn) return;
-    const { act: what, chat, ws } = btn.dataset;
-    if (what === 'unbind') setErr('err2', await act('removeBinding', { chatKey: chat, workspaceId: ws }));
-    if (what === 'active') setErr('err2', await act('setActive', { chatKey: chat, workspaceId: ws }));
+    const { act: what, bot, chat, ws } = btn.dataset;
+    const params = { botKey: bot, chatKey: chat, workspaceId: ws };
+    if (what === 'unbind') setErr('err2', await act('removeBinding', params));
+    if (what === 'active') setErr('err2', await act('setActive', params));
     if (what === 'test') {
-      const r = await act('testInject', { chatKey: chat, workspaceId: ws });
+      const r = await act('testInject', params);
       $('err2').textContent = r && r.ok ? '已注入 ' + r.terminalId + (r.via === 'focus' ? '（已切前台）' : '') : (r && r.error) || '注入失败';
     }
     refresh();
@@ -303,6 +436,8 @@
     $('selTerm').innerHTML = '<option value="">终端（默认第一个）</option>'
       + ((r && r.terminals) || []).map((t) =>
         '<option value="' + esc(t.id) + '">' + esc(t.title || t.id) + '</option>').join('');
+    // agent 模式下刷新历史会话
+    if ($('selTargetKind').value === 'agent') $('selTargetKind').onchange();
   };
 
   // 状态实时推送（worker → orca.panels.post('bridge.status')）
@@ -313,7 +448,7 @@
         if (!s) return;
         $('status').textContent = s;
         $('status').className = 'status ' + statusClass(s);
-        if (p.detail !== undefined) $('detail').textContent = p.detail || '—';
+        if (p.detail !== undefined) $('detail').textContent = '[' + (p.botKey || '?') + '] ' + p.detail;
       });
     } catch (e) { /* 旧宿主忽略 */ }
   }
