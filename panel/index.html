@@ -14,6 +14,13 @@
        color:var(--fg);background:var(--bg);padding:12px}
   h1{font-size:14px;font-weight:500;margin:0 0 10px;display:flex;align-items:center;gap:8px}
   h2{font-size:12px;font-weight:500;color:var(--fg2);margin:14px 0 6px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 6px}
+  .card-head h2{margin:0}
+  button.refresh-btn{border-color:var(--border);color:var(--fg2);padding:2px 9px;font-size:11px;line-height:1.5}
+  button.refresh-btn:hover{color:var(--accent);border-color:var(--accent)}
+  button.refresh-btn.busy{opacity:.6;cursor:wait}
+  button.refresh-btn.busy .ico{display:inline-block;animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
   .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px}
   .status{display:inline-block;font-size:11px;padding:2px 10px;border-radius:10px;background:#EEEEEC;color:var(--fg2)}
   .status.ok{background:var(--ok-bg);color:var(--ok)}
@@ -54,7 +61,10 @@
 <div id="warnArea"></div>
 
 <div class="card">
-  <h2>机器人连接（可配置多个 bot）</h2>
+  <div class="card-head">
+    <h2>机器人连接（可配置多个 bot）</h2>
+    <button class="ghost refresh-btn" id="btnRefreshBots" title="重新读取所有 bot 的连接状态"><span class="ico">⟳</span> 刷新</button>
+  </div>
   <table>
     <thead><tr><th>机器人</th><th>BotID</th><th>状态</th><th>操作</th></tr></thead>
     <tbody id="botRows"></tbody>
@@ -82,7 +92,10 @@
 </div>
 
 <div class="card">
-  <h2>会话绑定（企微 ↔ worktree）</h2>
+  <div class="card-head">
+    <h2>会话绑定（企微 ↔ worktree）</h2>
+    <button class="ghost refresh-btn" id="btnRefreshWs" title="fresh 重新读取 worktree 状态"><span class="ico">⟳</span> 刷新</button>
+  </div>
   <table>
     <thead><tr><th>机器人</th><th>企微会话</th><th>#</th><th>worktree</th><th>落点</th><th>操作</th></tr></thead>
     <tbody id="bindingRows"></tbody>
@@ -452,6 +465,17 @@
       });
     } catch (e) { /* 旧宿主忽略 */ }
   }
+
+  // 卡片级刷新：bot 连接状态 / worktree 状态，统一走 bridge.state 重读快照
+  async function refreshCard(btn) {
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add('busy');
+    try { await refresh(); }
+    finally { btn.classList.remove('busy'); btn.disabled = false; }
+  }
+  $('btnRefreshBots').onclick = () => refreshCard($('btnRefreshBots'));
+  $('btnRefreshWs').onclick = () => refreshCard($('btnRefreshWs'));
 
   refresh();
   setInterval(refresh, 15000);
