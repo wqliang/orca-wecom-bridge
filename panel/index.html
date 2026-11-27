@@ -1,0 +1,324 @@
+<!-- WeCom Bridge 面板：作为 fragment 交付（Orca 会把它拼进自己的 frame shell，
+     所以这里不写 doctype/html/head/body）。内联脚本在 CSP script-src 'unsafe-inline' 下可执行。 -->
+<style>
+  :root{
+    --bg:var(--background-secondary, #F7F6F2); --surface:var(--background-primary, #FFFFFF);
+    --border:var(--border-tertiary, #D3D1C7); --fg:var(--foreground, #2C2C2A);
+    --fg2:var(--foreground-secondary, #5F5E5A);
+    --accent:#534AB7; --accent-bg:#EEEDFE; --ok:#0F6E56; --ok-bg:#E1F5EE;
+    --warn:#854F0B; --warn-bg:#FAEEDA; --danger:#A32D2D; --danger-bg:#FCEBEB;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font:13px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       color:var(--fg);background:var(--bg);padding:12px}
+  h1{font-size:14px;font-weight:500;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+  h2{font-size:12px;font-weight:500;color:var(--fg2);margin:14px 0 6px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+  .status{display:inline-block;font-size:11px;padding:2px 10px;border-radius:10px;background:#EEEEEC;color:var(--fg2)}
+  .status.ok{background:var(--ok-bg);color:var(--ok)}
+  .status.warn{background:var(--warn-bg);color:var(--warn)}
+  .status.bad{background:var(--danger-bg);color:var(--danger)}
+  .row{display:flex;align-items:center;gap:8px;margin:6px 0}
+  .row label{width:96px;color:var(--fg2);flex-shrink:0}
+  input[type=text],input[type=password],input[type=number],select{flex:1;border:1px solid var(--border);
+      border-radius:6px;padding:4px 8px;font:inherit;color:var(--fg);background:var(--surface);min-width:0}
+  button{font:inherit;font-size:12px;border:1px solid var(--accent);background:var(--surface);color:var(--accent);
+      border-radius:6px;padding:3px 12px;cursor:pointer}
+  button.primary{background:var(--accent);color:#fff}
+  button.ghost{border-color:var(--border);color:var(--fg2)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{text-align:left;color:var(--fg2);font-weight:400;padding:3px 6px;border-bottom:1px solid var(--border)}
+  td{padding:5px 6px;border-bottom:1px solid #EFEEE9;word-break:break-all;vertical-align:middle}
+  .tag{font-size:11px;padding:1px 6px;border-radius:8px;background:var(--accent-bg);color:var(--accent)}
+  .tag.active{background:var(--ok-bg);color:var(--ok)}
+  .code{font-size:11px;color:var(--fg2);font-family:ui-monospace,Consolas,monospace}
+  .hint{font-size:11px;color:var(--fg2)}
+  .warnbox{font-size:11px;background:var(--warn-bg);color:var(--warn);border-radius:6px;padding:6px 8px;margin:6px 0}
+  .err{color:var(--danger);font-size:11px;min-height:14px;margin-top:4px}
+  textarea{width:100%;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:12px;
+      color:var(--fg);background:var(--surface);padding:6px;min-height:56px;resize:vertical}
+  .switch{position:relative;width:30px;height:17px;background:var(--border);border-radius:9px;cursor:pointer;
+      transition:background .15s;flex-shrink:0}
+  .switch.on{background:var(--ok)}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;
+      background:#fff;transition:left .15s}
+  .switch.on::after{left:15px}
+  .toggle-row{display:flex;align-items:center;justify-content:space-between;padding:3px 0;gap:8px}
+  code{background:#F1EFE8;border-radius:4px;padding:0 4px;font-size:11px}
+</style>
+
+<h1>WeCom Bridge <span id="status" class="status">加载中…</span></h1>
+
+<div id="warnArea"></div>
+
+<div class="card">
+  <h2>连接配置</h2>
+  <div class="row"><label>网关</label><input id="gateway" type="text"></div>
+  <div class="row"><label>BotID</label><input id="botId" type="text" placeholder="智能机器人配置页获取"></div>
+  <div class="row"><label>Secret</label><input id="botSecret" type="password" placeholder="留空表示不修改">
+    <span id="secretMark" class="hint">未设置</span></div>
+  <div class="row"><label>ACL（userid）</label><input id="acl" type="text" placeholder="逗号分隔，留空=引导模式"></div>
+  <div class="row">
+    <button class="primary" id="btnSave">保存</button>
+    <button id="btnConnect">连接</button>
+    <button class="ghost" id="btnDisconnect">断开</button>
+  </div>
+  <div class="hint">Secret 存于插件加密 secrets 文件（不落明文）；心跳 30s，重连指数退避至 60s 封顶。</div>
+  <div class="err" id="err1"></div>
+</div>
+
+<div class="card">
+  <h2>会话绑定（企微 ↔ worktree）</h2>
+  <table>
+    <thead><tr><th>企微会话</th><th>#</th><th>worktree</th><th>终端</th><th>操作</th></tr></thead>
+    <tbody id="bindingRows"></tbody>
+  </table>
+  <div class="row" style="margin-top:8px">
+    <input id="chatKey" type="text" placeholder="会话：single:userid 或 group:chatid">
+  </div>
+  <div class="row">
+    <select id="selWs"><option value="">worktree…</option></select>
+    <select id="selTerm"><option value="">终端（默认第一个）</option></select>
+    <button class="primary" id="btnAdd">绑定</button>
+  </div>
+  <div class="row">
+    <input id="testText" type="text" placeholder="测试注入文本，默认 ping from WeCom bridge">
+    <button class="ghost" id="btnTest">测试注入</button>
+  </div>
+  <div class="hint">未知 chatid 时，先在群里 @机器人 发一条消息，从引导回复里取会话标识。</div>
+  <div class="err" id="err2"></div>
+</div>
+
+<div class="card">
+  <h2>推送与下行行为</h2>
+  <div class="toggle-row"><span>新 worktree 创建（workspace.created）</span>
+    <div class="switch" data-key="workspaceCreated" onclick="this.classList.toggle('on')"></div></div>
+  <div class="toggle-row"><span>agent 完成 / 等待输入 / 需要授权</span>
+    <div class="switch" data-key="agentDone" onclick="this.classList.toggle('on')"></div></div>
+  <div class="toggle-row"><span>agent 开始执行</span>
+    <div class="switch" data-key="agentRunning" onclick="this.classList.toggle('on')"></div></div>
+  <div class="toggle-row" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px">
+    <span>目标不在前台时，自动切到该 worktree 再注入<br>
+      <span class="hint">Orca 的 terminal.sendText 只对当前聚焦 worktree 生效，关闭此项则非前台 worktree 会被拒绝</span></span>
+    <div class="switch" id="swFocus" onclick="this.classList.toggle('on')"></div>
+  </div>
+  <div style="margin-top:8px"><label class="hint">结果摘要模板（可用 {{workspace}} {{state}} {{summary}}）</label>
+    <textarea id="template"></textarea></div>
+  <div class="row"><label>结果行数</label><input id="resultLines" type="number" min="1" max="2000"></div>
+  <div class="hint">完成时用 terminal.read 读该终端尾部输出作为摘要（此方法不限工作区）。</div>
+  <div class="row" style="margin-top:6px"><button class="primary" id="btnSavePush">保存设置</button></div>
+  <div class="err" id="err3"></div>
+</div>
+
+<div class="hint">活跃 worktree：<code id="activeWs">—</code> · 状态详情：<code id="detail">—</code></div>
+
+<script>
+(function () {
+  'use strict';
+  const api = window.orca;                       // Orca 注入；纯浏览器预览时为 undefined
+  const demo = !api || !api.plugin || typeof api.plugin.request !== 'function';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&'<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const DEMO = {
+    'bridge.state': async () => ({
+      ok: true, status: 'CONNECTED', statusDetail: 'req_id 4a19c8e2…',
+      config: {
+        gateway: 'wss://openws.work.weixin.qq.com', botId: 'ww-aibot-demo', acl: [],
+        push: { workspaceCreated: true, agentDone: true, agentRunning: false },
+        template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令',
+        resultLines: 40, stealFocus: true,
+      },
+      secretSet: true, secretsProtection: 'os-keyring', canFocus: true, activeWorkspaceId: 'ws-a',
+      bindings: [
+        { chatKey: 'single:johnny', shortCode: 1, workspaceId: 'ws-a', workspaceName: 'fix-login-bug', terminalId: 't-4f21' },
+        { chatKey: 'group:wr123', shortCode: 1, workspaceId: 'ws-b', workspaceName: 'vue-spa-migration', terminalId: 't-8c02' },
+        { chatKey: 'group:wr123', shortCode: 2, workspaceId: 'ws-a', workspaceName: 'fix-login-bug', terminalId: 't-4f21' },
+      ],
+      workspaces: [
+        { id: 'ws-a', name: 'fix-login-bug', branch: 'fix/login', path: '/repo/wt-a', kind: 'worktree', state: 'working' },
+        { id: 'ws-b', name: 'vue-spa-migration', branch: 'feat/spa', path: '/repo/wt-b', kind: 'worktree', state: 'done' },
+        { id: 'ws-c', name: 'stream-sdk-docs', branch: 'docs/sdk', path: '/repo/wt-c', kind: 'worktree', state: 'inactive' },
+      ],
+    }),
+    'bridge.action': async () => ({ ok: true }),
+  };
+
+  async function req(name, input) {
+    if (!demo) return api.plugin.request(name, input);
+    return DEMO[name] ? DEMO[name](input) : { ok: false, error: 'demo 未实现：' + name };
+  }
+  const act = (action, params) => req('bridge.action', { action, params: params || {} });
+
+  let STATE = null;
+
+  const statusClass = (s) => s === 'CONNECTED' ? 'ok'
+    : (s === 'CONNECTING' || s === 'RECONNECTING') ? 'warn'
+    : (s === 'AUTH_FAILED' || s === 'UNCONFIGURED') ? 'bad' : '';
+
+  function setErr(id, r) { $(id).textContent = r && r.ok ? '' : (r && r.error) || '操作失败'; }
+
+  function renderWarnings(s) {
+    const out = [];
+    if (s.secretsProtection === 'unavailable') {
+      out.push('系统密钥库不可用：Secret 无法保存（Orca 会拒绝 secrets.set）。请启用系统凭据管理后重试。');
+    }
+    if (!s.canFocus) {
+      out.push('当前宿主不支持 terminal.focus（可能是无头 serve）：只有正在前台聚焦的 worktree 能接收企微指令。');
+    }
+    $('warnArea').innerHTML = out.map((t) => '<div class="warnbox">' + esc(t) + '</div>').join('');
+  }
+
+  async function refresh() {
+    let r;
+    try { r = await req('bridge.state'); }
+    catch (e) {
+      $('status').textContent = 'worker 不可用';
+      $('status').className = 'status bad';
+      $('detail').textContent = String(e && e.message || e);
+      return;
+    }
+    if (!r || !r.ok) {
+      $('status').textContent = '不可用';
+      $('status').className = 'status bad';
+      setErr('err1', r);
+      return;
+    }
+
+    STATE = r;
+    $('status').textContent = (demo ? 'DEMO · ' : '') + r.status;
+    $('status').className = 'status ' + statusClass(r.status);
+    $('detail').textContent = r.statusDetail || '—';
+    $('activeWs').textContent = r.activeWorkspaceId || '（未聚焦）';
+    $('gateway').value = r.config.gateway || '';
+    $('botId').value = r.config.botId || '';
+    $('acl').value = (r.config.acl || []).join(', ');
+    $('secretMark').textContent = r.secretSet ? '已设置' : '未设置';
+    $('template').value = r.config.template || '';
+    $('resultLines').value = r.config.resultLines || 40;
+    $('swFocus').classList.toggle('on', r.config.stealFocus !== false);
+    for (const el of document.querySelectorAll('.switch[data-key]')) {
+      el.classList.toggle('on', !!(r.config.push || {})[el.dataset.key]);
+    }
+    renderWarnings(r);
+
+    const active = r.activeWorkspaceId;
+    const rows = (r.bindings || []).map((b) => {
+      const isActive = b.workspaceId === active;
+      return '<tr>'
+        + '<td class="code">' + esc(b.chatKey) + '</td>'
+        + '<td>' + esc(b.shortCode) + '</td>'
+        + '<td><span class="tag">' + esc(b.workspaceName) + '</span>' + (isActive ? ' <span class="tag active">前台</span>' : '') + '</td>'
+        + '<td class="code">' + esc(b.terminalId || '∅') + '</td>'
+        + '<td>'
+        + '<button class="ghost" data-act="test" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">测试</button> '
+        + '<button class="ghost" data-act="active" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">设为活跃</button> '
+        + '<button class="ghost" data-act="unbind" data-chat="' + esc(b.chatKey) + '" data-ws="' + esc(b.workspaceId) + '">解绑</button>'
+        + '</td></tr>';
+    }).join('');
+    $('bindingRows').innerHTML = rows || '<tr><td colspan="5" class="hint">暂无绑定</td></tr>';
+
+    $('selWs').innerHTML = '<option value="">worktree…</option>' + (r.workspaces || []).map((w) =>
+      '<option value="' + esc(w.id) + '">' + esc(w.name) + (w.state ? ' · ' + esc(w.state) : '') + '</option>').join('');
+    if (!$('chatKey').value && (r.bindings || [])[0]) $('chatKey').value = r.bindings[0].chatKey;
+  }
+
+  $('btnSave').onclick = async () => {
+    const secret = $('botSecret').value;
+    const r = await act('saveConfig', {
+      gateway: $('gateway').value.trim(),
+      botId: $('botId').value.trim(),
+      acl: $('acl').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      ...(secret ? { botSecret: secret } : {}),
+    });
+    setErr('err1', r);
+    if (r && r.ok) $('botSecret').value = '';
+    refresh();
+  };
+
+  $('btnSavePush').onclick = async () => {
+    const push = {};
+    for (const el of document.querySelectorAll('.switch[data-key]')) push[el.dataset.key] = el.classList.contains('on');
+    const r = await act('saveConfig', {
+      push,
+      template: $('template').value,
+      resultLines: Number($('resultLines').value) || 40,
+      stealFocus: $('swFocus').classList.contains('on'),
+    });
+    setErr('err3', r);
+    refresh();
+  };
+
+  $('btnConnect').onclick = async () => { setErr('err1', await act('connect')); refresh(); };
+  $('btnDisconnect').onclick = async () => { setErr('err1', await act('disconnect')); refresh(); };
+
+  $('btnAdd').onclick = async () => {
+    const chatKey = $('chatKey').value.trim();
+    const workspaceId = $('selWs').value;
+    if (!chatKey || !workspaceId) { $('err2').textContent = '需要会话标识 + worktree'; return; }
+    const ws = (STATE && STATE.workspaces || []).find((w) => w.id === workspaceId);
+    const r = await act('addBinding', {
+      chatKey, workspaceId,
+      workspaceName: ws && ws.name,
+      terminalId: $('selTerm').value || undefined,
+    });
+    setErr('err2', r);
+    refresh();
+  };
+
+  $('btnTest').onclick = async () => {
+    const chatKey = $('chatKey').value.trim();
+    const workspaceId = $('selWs').value;
+    if (!chatKey && !workspaceId) { $('err2').textContent = '先填会话标识或选 worktree'; return; }
+    const r = await act('testInject', {
+      chatKey, workspaceId,
+      text: $('testText').value.trim() || undefined,
+    });
+    $('err2').textContent = r && r.ok
+      ? '已注入 ' + r.terminalId + (r.via === 'focus' ? '（已切前台）' : '（前台直投）')
+      : (r && r.error) || '注入失败';
+    if (r && r.ok) refresh();
+  };
+
+  $('bindingRows').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const { act: what, chat, ws } = btn.dataset;
+    if (what === 'unbind') setErr('err2', await act('removeBinding', { chatKey: chat, workspaceId: ws }));
+    if (what === 'active') setErr('err2', await act('setActive', { chatKey: chat, workspaceId: ws }));
+    if (what === 'test') {
+      const r = await act('testInject', { chatKey: chat, workspaceId: ws });
+      $('err2').textContent = r && r.ok ? '已注入 ' + r.terminalId + (r.via === 'focus' ? '（已切前台）' : '') : (r && r.error) || '注入失败';
+    }
+    refresh();
+  });
+
+  $('selWs').onchange = async () => {
+    const wsId = $('selWs').value;
+    if (!wsId) { $('selTerm').innerHTML = '<option value="">终端（默认第一个）</option>'; return; }
+    const r = await act('listTerminals', { workspaceId: wsId });
+    $('selTerm').innerHTML = '<option value="">终端（默认第一个）</option>'
+      + ((r && r.terminals) || []).map((t) =>
+        '<option value="' + esc(t.id) + '">' + esc(t.title || t.id) + '</option>').join('');
+  };
+
+  // 状态实时推送（worker → orca.panels.post('bridge.status')）
+  if (!demo && typeof api.plugin.on === 'function') {
+    try {
+      api.plugin.on('bridge.status', (p) => {
+        const s = p && p.status;
+        if (!s) return;
+        $('status').textContent = s;
+        $('status').className = 'status ' + statusClass(s);
+        if (p.detail !== undefined) $('detail').textContent = p.detail || '—';
+      });
+    } catch (e) { /* 旧宿主忽略 */ }
+  }
+
+  refresh();
+  setInterval(refresh, 15000);
+})();
+</script>
