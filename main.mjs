@@ -73,6 +73,7 @@ const DEFAULT_CONFIG = {
   template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令',
   resultLines: 40,
   stealFocus: true,               // 目标不在前台时，是否允许把 Orca 切到该 worktree 再注入
+  groupMentionOnly: true,         // 群聊只处理 aibotid 属于本 bot 的消息（多 bot 同群防串线）
   pendingSelectTtlMs: 5 * 60 * 1000,
   dedupeTtlMs: 10 * 60 * 1000,
 };
@@ -987,6 +988,17 @@ class MsgRouter {
     if (!chatKey) { this.log.warn('无法识别会话（缺 chatid / userid），忽略'); return; }
     const bot = this.cfg.bots?.find((b) => b.key === botKey);
     const label = bot?.label || botKey;
+    // 群聊防串线：只处理归属本 bot 的消息。企微服务端本身按 @ 分发，这里再做一道
+    // 防御性校验——多 bot 同群时，即便回调异常串到别的连接也不会误投。
+    // aibotid 缺失时不拦截（兼容异常帧/旧版），botId 未配置时也不拦截。
+    if (chatKey.startsWith('group:') && this.cfg.groupMentionOnly !== false) {
+      const expected = String(bot?.botId || '').trim();
+      const actual = String(body?.aibotid || '').trim();
+      if (expected && actual && expected !== actual) {
+        this.log.info(`[bot:${label}] 群消息归属其他 bot（aibotid=${actual.slice(0, 8)}…），忽略`);
+        return;
+      }
+    }
     // 实测排障用：只记会话标识与形态，不记正文，避免敏感内容进日志
     const q = body?.quote ?? body?.reference ?? body?.quoted ?? body?.reply;
     this.log.info(`[bot:${label}] 收到消息 ${chatKey} · msgid=${body?.msgid ?? '-'}${q ? ' · 带引用' : ''}`);
@@ -1335,7 +1347,7 @@ function createActions({ host, config, tables, pool, sender }) {
       }
 
       case 'saveConfig': {
-        for (const k of ['gateway', 'heartbeatMs', 'acl', 'push', 'template', 'resultLines', 'stealFocus', 'activeBot']) {
+        for (const k of ['gateway', 'heartbeatMs', 'acl', 'push', 'template', 'resultLines', 'stealFocus', 'groupMentionOnly', 'activeBot']) {
           if (k in params) config[k] = params[k];
         }
         await saveAndSync();
@@ -1668,6 +1680,7 @@ function normalizeConfig(config) {
     ? config.gateway
     : DEFAULT_CONFIG.gateway;
   config.stealFocus = config.stealFocus !== false;
+  config.groupMentionOnly = config.groupMentionOnly !== false;
   return config;
 }
 

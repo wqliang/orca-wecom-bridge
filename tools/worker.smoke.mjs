@@ -458,6 +458,47 @@ async function main() {
   const cross = await act('debugResolveQuote', { botKey: 'ci', text: 'vue-spa-migration · 已完成' });
   check('跨 bot 引用指纹不串线', cross.workspaceId === null || cross.workspaceId === undefined, JSON.stringify(cross));
 
+  console.log('群聊只响应 @本机器人（aibotid 归属校验）');
+  const respCount = () => sentFrames.filter((f) => f.cmd === 'aibot_respond_msg').length;
+  // CI 连接收到归属 default 的群消息 → 静默忽略（不注入、不回执）
+  const wrongBefore = sentText.length, wrongRespBefore = respCount();
+  ciWs.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'ci-wrong-req' },
+    body: { msgid: 'ci-wrong-msgid', aibotid: 'bot-1', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '@CI通知 跨bot消息' } },
+  }) });
+  await wait(30);
+  check('群聊归属其他 bot 时不注入', sentText.length === wrongBefore, `注入数 ${wrongBefore}→${sentText.length}`);
+  check('群聊归属其他 bot 时不回执', respCount() === wrongRespBefore);
+
+  // CI 连接收到归属自己的群消息 → 正常注入
+  const ownBefore = sentText.length;
+  ciWs.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'ci-own-req' },
+    body: { msgid: 'ci-own-msgid', aibotid: 'bot-ci', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '@CI通知 正常消息' } },
+  }) });
+  await wait(30);
+  check('群聊归属本 bot 时正常注入', sentText.length === ownBefore + 1 && sentText.at(-1)?.terminalId === 't-c', JSON.stringify(sentText.at(-1)));
+
+  // 单聊不校验 aibotid（CI 下无 single 绑定 → 走未绑定引导回执）
+  const singleRespBefore = respCount();
+  ciWs.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'ci-single-req' },
+    body: { msgid: 'ci-single-msgid', aibotid: 'bot-1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: '单聊消息' } },
+  }) });
+  await wait(30);
+  check('单聊不校验 aibotid（仍有回执）', respCount() === singleRespBefore + 1);
+
+  // 关闭开关后：归属其他 bot 的群消息也处理
+  await act('saveConfig', { groupMentionOnly: false });
+  const offBefore = sentText.length;
+  ciWs.onmessage({ data: JSON.stringify({
+    cmd: 'aibot_msg_callback', headers: { req_id: 'ci-off-req' },
+    body: { msgid: 'ci-off-msgid', aibotid: 'bot-1', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '开关关闭后' } },
+  }) });
+  await wait(30);
+  check('关闭开关后跨 bot 群消息仍处理', sentText.length === offBefore + 1);
+  await act('saveConfig', { groupMentionOnly: true });
+
   // 断开其中一个 bot，另一个不受影响
   await act('disconnect', { botKey: 'ci' });
   const st4 = await request('bridge.state');

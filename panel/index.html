@@ -138,6 +138,11 @@
   <div class="toggle-row"><span>agent 开始执行</span>
     <div class="switch" data-key="agentRunning" onclick="this.classList.toggle('on')"></div></div>
   <div class="toggle-row" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px">
+    <span>群聊只响应 @本机器人<br>
+      <span class="hint">多 bot 同群时，仅处理归属本机器人的消息，避免重复回复 / 串线</span></span>
+    <div class="switch" id="swGroupMention" onclick="this.classList.toggle('on')"></div>
+  </div>
+  <div class="toggle-row" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px">
     <span>目标不在前台时，自动切到该 worktree 再注入<br>
       <span class="hint">Orca 的 terminal.sendText 只对当前聚焦 worktree 生效，关闭此项则非前台 worktree 会被拒绝</span></span>
     <div class="switch" id="swFocus" onclick="this.classList.toggle('on')"></div>
@@ -172,7 +177,7 @@
         gateway: 'wss://openws.work.weixin.qq.com', activeBot: 'default', acl: [],
         push: { workspaceCreated: true, agentDone: true, agentRunning: false },
         template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令',
-        resultLines: 40, stealFocus: true,
+        resultLines: 40, stealFocus: true, groupMentionOnly: true,
       },
       secretSet: { default: true, ci: false }, secretsProtection: 'os-keyring', canFocus: true, activeWorkspaceId: 'ws-a',
       bindings: [
@@ -251,6 +256,7 @@
     $('template').value = r.config.template || '';
     $('resultLines').value = r.config.resultLines || 40;
     $('swFocus').classList.toggle('on', r.config.stealFocus !== false);
+    $('swGroupMention').classList.toggle('on', r.config.groupMentionOnly !== false);
     for (const el of document.querySelectorAll('.switch[data-key]')) {
       el.classList.toggle('on', !!(r.config.push || {})[el.dataset.key]);
     }
@@ -319,6 +325,7 @@
       template: $('template').value,
       resultLines: Number($('resultLines').value) || 40,
       stealFocus: $('swFocus').classList.contains('on'),
+      groupMentionOnly: $('swGroupMention').classList.contains('on'),
     });
     setErr('err3', r);
     refresh();
