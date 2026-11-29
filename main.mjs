@@ -36,6 +36,12 @@
 // 唯一仍未公开的结构：消息回调里的“引用”字段路径（官方文档未发布），故引用路由同时支持 msgid 与内容匹配。
 
 import { MiniWebSocket } from './lib/ws-client.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join as pathJoin } from 'node:path';
+import { homedir as osHomedir } from 'node:os';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * 传输层可替换，便于自测注入假实现。
@@ -69,8 +75,10 @@ const DEFAULT_CONFIG = {
   heartbeatMs: 30000,
   reconnectMaxMs: 60000,
   acl: [],                        // 空 = 引导模式
-  push: { workspaceCreated: true, agentDone: true, agentRunning: false },
-  template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令',
+  push: { workspaceCreated: true, agentDone: true, agentRunning: false, source: 'chat' }, // source: chat(Chat UI 同源正文) | terminal(TUI 文本)
+  replySource: 'chat',            // 兼容旧配置：与 push.source 同义，push.source 优先
+  template: '🛠 {{workspace}} — {{state}}\n{{summary}}\n回复本条可直接向该会话追加指令', // 旧单模板，仅兼容用
+  templates: {},                  // 状态化模板：{done,blocked,waiting,running}，缺省用 STATE_TEMPLATES
   resultLines: 40,
   stealFocus: true,               // 目标不在前台时，是否允许把 Orca 切到该 worktree 再注入
   groupMentionOnly: true,         // 群聊只处理 aibotid 属于本 bot 的消息（多 bot 同群防串线）
@@ -79,6 +87,113 @@ const DEFAULT_CONFIG = {
 };
 
 const STATE_LABEL = { working: '执行中', blocked: '需要授权', waiting: '等待输入', done: '已完成' };
+
+/**
+ * 状态化推送模板。企微智能机器人 markdown 支持标题/引用/代码块/颜色标签，
+ * 但只用稳妥子集：标题 + 引用 + 行内代码。worktree 名必须紧跟标题，
+ * 因为 OutMsgIndex.norm 取前 80 字符，引用回复定位依赖它。
+ */
+const STATE_TEMPLATES = {
+  done: '## ✅ {{workspace}} · {{state}}\n\n{{summary}}\n\n`回复本条可继续派活 · {{workspace}}`',
+  blocked: '## ⚠️ {{workspace}} · {{state}}\n\n{{summary}}\n\n`回复本条可继续派活 · {{workspace}}`',
+  waiting: '## ⏳ {{workspace}} · {{state}}\n\n{{summary}}\n\n`回复本条可继续派活 · {{workspace}}`',
+  running: '## 🔄 {{workspace}} · {{state}}\n\n{{summary}}\n\n`回复本条可继续派活 · {{workspace}}`',
+};
+// ---------------------------------------------------------------------------
+// Chat UI 同源正文读取（orca CLI 旁路）
+// Host API 1.10 没有任何 chat.* / message.* 能力；agent.status.changed 也无正文。
+// 但 Orca 自带 `orca agent list --json` 的 lastAssistantMessage 与
+// `orca agent read <orcaSessionId> --json` 的 entries 来自同一份 journal/transcript，
+// 正是 Chat UI 展示的那段干净 Markdown。用 CLI 旁路读取，失败回退终端输出。
+// ---------------------------------------------------------------------------
+
+/** 可注入的 CLI runner，便于测试；签名为 (args, env) => stdout 字符串。 */
+let CliRunnerImpl = null;
+export function setCliRunner(fn) { CliRunnerImpl = fn; }
+
+function defaultUserDataPath() {
+  // worker env 放行 USERPROFILE / HOME，但 APPDATA 不在 allowlist 里
+  const home = process.env.USERPROFILE || process.env.HOME || osHomedir();
+  if (process.platform === 'win32') return pathJoin(home, 'AppData', 'Roaming', 'orca');
+  if (process.platform === 'darwin') return pathJoin(home, 'Library', 'Application Support', 'orca');
+  return pathJoin(process.env.XDG_CONFIG_HOME || pathJoin(home, '.config'), 'orca');
+}
+
+function defaultCliPath() {
+  const home = process.env.USERPROFILE || process.env.HOME || osHomedir();
+  const exe = process.platform === 'win32' ? 'orca.exe' : 'orca';
+  // 桌面版安装目录（实测 1.4.269）：<LOCALAPPDATA>/Programs/orca/resources/bin/orca.exe
+  const local = process.env.LOCALAPPDATA || pathJoin(home, 'AppData', 'Local');
+  return pathJoin(local, 'Programs', 'orca', 'resources', 'bin', exe);
+}
+
+async function invokeCli(args, envOverrides = {}) {
+  const cfgPath = configForCli()?.cliPath;
+  const cli = cfgPath || defaultCliPath();
+  const env = { ...process.env, ...envOverrides };
+  if (CliRunnerImpl) return await CliRunnerImpl(args, env, cli);
+  const { stdout } = await execFileAsync(cli, args, {
+    env,
+    timeout: 6000,
+    maxBuffer: 2 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return String(stdout ?? '');
+}
+
+let _cliConfig = null;
+function configForCli() { return _cliConfig; }
+
+/**
+ * 读取某 worktree 最后一条 assistant 正文（与 Chat UI 同源）。
+ * @returns {{text:string, via:string}|null} 拿不到返回 null，调用方回退终端。
+ */
+export async function readChatUiReply({ paneKey, workspaceId, name, title, log } = {}) {
+  const cfg = configForCli() ?? {};
+  const userData = cfg.userDataPath || defaultUserDataPath();
+  try {
+    const stdout = await invokeCli(['agent', 'list', '--json'], { ORCA_USER_DATA_PATH: userData });
+    const doc = JSON.parse(stdout);
+    if (!doc?.ok || !Array.isArray(doc?.result?.agents)) return null;
+    const agents = doc.result.agents;
+
+    // paneKey 是事件与 CLI 之间最精确的桥（实测格式一致）；再退到 worktree 名 / 标题。
+    let hit = paneKey ? agents.find((a) => a?.paneKey === paneKey) : null;
+    if (!hit && name) hit = agents.find((a) => a?.workspace === name || a?.title === name);
+    if (!hit && title) hit = agents.find((a) => a?.title === title || a?.workspace === title);
+    if (!hit && workspaceId) hit = agents.find((a) => String(a?.worktreeId || '').includes(workspaceId));
+    if (!hit) return null;
+
+    // working/未完成时的 lastAssistantMessage 可能残缺；done 才可信。
+    if (hit.state && hit.state !== 'done') return null;
+
+    let text = typeof hit.lastAssistantMessage === 'string' ? hit.lastAssistantMessage.trim() : '';
+    let via = 'list';
+    if (!text && hit.orcaSessionId) {
+      const raw = await invokeCli(['agent', 'read', hit.orcaSessionId, '--limit', '8', '--json'],
+        { ORCA_USER_DATA_PATH: userData });
+      const doc2 = JSON.parse(raw);
+      if (doc2?.ok && doc2?.result && doc2.result.state !== 'working' && Array.isArray(doc2.result.entries)) {
+        const last = [...doc2.result.entries].reverse().find((e) => e?.kind === 'message'
+          && e?.role === 'assistant' && typeof e.text === 'string' && e.text.trim());
+        if (last) { text = last.text.trim(); via = 'read'; }
+      }
+    }
+    if (!text) return null;
+    return { text: text.slice(0, 1500), via, orcaSessionId: hit.orcaSessionId || '' };
+  } catch (err) {
+    log?.warn?.(`Chat UI 正文读取失败，回退终端：${err?.message ?? err}`);
+    return null;
+  }
+}
+
+/** 把 Chat UI 正文整理成可推送的摘要（正文本身已是干净 Markdown，只做长度与空值保护）。 */
+function formatChatReply(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return '';
+  return s.length > 1500 ? s.slice(0, 1500) + '\n…（内容过长已截断）' : s;
+}
+
 const groupOf = (state) => (state === 'working' ? 'running'
   : state === 'done' ? 'done'
   : state === 'waiting' ? 'waiting'
@@ -244,10 +359,20 @@ class BindingTable {
   async all() {
     if (!this.rows) {
       const v = await this.host.get(K.BINDINGS, []);
+      let dirty = false;
       // 迁移：v1.0 旧绑定补 botKey=default
       this.rows = (Array.isArray(v) ? v : [])
         .filter((b) => b && b.chatKey && b.workspaceId)
-        .map((b) => ({ ...b, botKey: b.botKey || DEFAULT_BOT_KEY }));
+        .map((b) => {
+          const row = { ...b, botKey: b.botKey || DEFAULT_BOT_KEY };
+          // 迁移：agent 型绑定降级为 terminal 型，保留已回填的 terminalId（不再拉起 agent 会话）
+          if (row.target?.kind === 'agent') {
+            row.target = { kind: 'terminal', terminalId: row.terminalId || '' };
+            dirty = true;
+          }
+          return row;
+        });
+      if (dirty) await this.save();
     }
     return this.rows;
   }
@@ -269,9 +394,9 @@ class BindingTable {
       workspaceId,
       workspaceName: workspaceName || workspaceId,
       shortCode: nextShortCode(list, botKey, chatKey),
-      // v1.1.0：target 统一描述落点；旧记录没有 target 时按 terminal 型兜底
+      // target 统一描述落点：terminal 型
       target: target || { kind: 'terminal', terminalId: terminalId || '' },
-      terminalId: terminalId || '',   // 冗余字段，向后兼容（agent 型首次投递后回填）
+      terminalId: terminalId || '',   // 冗余字段，向后兼容
       createdAt: Date.now(),
       createdBy: createdBy || '',
     });
@@ -295,17 +420,6 @@ class BindingTable {
     if (!b) return false;
     b.terminalId = terminalId;
     if (b.target?.kind === 'terminal') b.target.terminalId = terminalId;
-    await this.save();
-    return true;
-  }
-
-  /** agent 型绑定：首次 launch/resume 后回填代管的 terminalId。 */
-  async setAgentTerminal(botKey, chatKey, workspaceId, terminalId) {
-    const list = await this.all();
-    const b = list.find((x) => x.botKey === botKey && x.chatKey === chatKey && x.workspaceId === workspaceId);
-    if (!b) return false;
-    b.terminalId = terminalId;
-    b.target = { ...(b.target || {}), kind: 'agent', terminalId };
     await this.save();
     return true;
   }
@@ -488,6 +602,76 @@ export function clampText(text, max = TEXT_MAX) {
   const s = String(text ?? '');
   if (s.length <= max) return { text: s, truncated: false };
   return { text: s.slice(0, max), truncated: true };
+}
+
+/**
+ * 终端输出清洗：把 Claude Code / agent 的原始 TUI 输出整理成适合企微阅读的纯文本。
+ * 处理项：CSI/OSC 转义序列、\r 覆盖行（进度条反复重绘）、其它控制字符、
+ * 纯 spinner 行、空行折叠。保留有效结果行，不改写语义。
+ */
+export function cleanTerminalOutput(text, maxChars = 1500) {
+  let s = String(text ?? '');
+  // OSC 序列（超链接/标题）：ESC ] ... BEL 或 ESC \
+  s = s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
+  // CSI 序列（颜色/光标/擦除）：ESC [ ... 终结符
+  s = s.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+  // 其它 ESC 双字符序列
+  s = s.replace(/\u001b[@-_]/g, '');
+  // \r 覆盖：同一物理行只保留最后一次写入的内容（进度条重绘的最后态）
+  s = s.split('\n').map((line) => {
+    const parts = line.split('\r');
+    return parts[parts.length - 1];
+  }).join('\n');
+  // 剩余控制字符（保留 \t 与 \n）
+  s = s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  // 逐行清理：去行尾空白；丢弃纯 spinner/进度条行与空行
+  const lines = [];
+  for (const raw of s.split('\n')) {
+    const line = raw.replace(/[ \t]+$/, '');
+    if (!line.trim()) continue;
+    if (/^[\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▋▌▍▎▏█░▒▓=─]+$/.test(line)) continue;
+    lines.push(line);
+  }
+  s = lines.join('\n');
+  // 尾部截取：保留最新结果，加省略标记
+  if (s.length > maxChars) s = '…\n' + s.slice(-maxChars);
+  return s.trim();
+}
+
+/**
+ * 把清洗后的终端文本整理成适合企微阅读的摘要：
+ * - 丢掉 Claude Code / Orca 的 TUI 状态行（思考耗时、Stop hook、权限提示、裸提示符等）
+ * - 统一项目符号；把 ● 段落标题转成加粗小标题
+ * - 限制行数与字符数，避免 40 行终端原文直接糊在企微里
+ */
+const SUMMARY_NOISE = [
+  /^Thought for \d+/i,                 // Thought for 1s, ran 1 shell command
+  /^Baked for \d+/i,                   // Baked for 4s · done 7:09 PM
+  /^Sweeping\.\.\./i,                  // Sweeping... (running Stop hook · …)
+  /^[※✻]/,                            // 状态符号行
+  /^❯\s/,                             // 用户 prompt 回显
+  /^›[\s›▸]*/,                         // 交互提示符 / 权限提示
+  /\(running Stop hook/,               // Stop hook 进度
+  /^\s*\d+ tokens?\b/i,                // token 统计
+  /^\s*[-─=]{3,}$/,                    // 纯分隔线
+];
+
+function normalizeSummaryLine(raw) {
+  let line = raw.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
+  if (!line) return '';
+  if (SUMMARY_NOISE.some((re) => re.test(line))) return '';
+  // Claude Code 的 ● 用作段落标题，加粗后层级更清楚；• 统一成 markdown 列表
+  if (/^●\s+/.test(line)) return `**${line.replace(/^●\s+/, '')}**`;
+  if (/^[•▪◦]\s+/.test(line)) return `- ${line.replace(/^[•▪◦]\s+/, '')}`;
+  return line;
+}
+
+export function formatTerminalSummary(text, maxChars = 1500, maxLines = 24) {
+  const cleaned = cleanTerminalOutput(text, Math.max(maxChars * 3, 3000));
+  const lines = cleaned.split('\n').map(normalizeSummaryLine).filter(Boolean);
+  let out = lines.slice(-maxLines).join('\n');
+  if (out.length > maxChars) out = '…\n' + out.slice(-maxChars);
+  return out.trim();
 }
 
 /** 面板请求的返回值必须是纯 JSON：剥掉 undefined / NaN / 函数，避免宿主报 non-JSON value。 */
@@ -913,56 +1097,17 @@ export const RESUMABLE_AGENTS = [
   'gemini', 'antigravity', 'opencode', 'opencode2', 'pi', 'mimo-code', 'droid',
 ];
 
-class AgentLauncher {
-  constructor({ host, log }) { this.host = host; this.log = log; }
-
-  /**
-   * 确保 agent 型绑定拿到可注入的 terminalId：
-   *   ① 已有 terminalId → 直接复用（首次 launch/resume 后回填，后续不再重复拉起）
-   *   ② 带 sessionId → agent.resume 恢复历史会话
-   *   ③ 否则 → agent.launch，把首条指令作为 prompt 交给 composer
-   * 返回 { terminalId, firstPromptSent }。
-   */
-  async ensure(binding, firstText) {
-    if (binding.terminalId) return { terminalId: binding.terminalId, firstPromptSent: false };
-    const target = binding.target ?? {};
-    if (target.kind !== 'agent') return { terminalId: '', firstPromptSent: false };
-    if (!this.host.has('agent.launch')) return { terminalId: '', error: '宿主不支持 agent.launch' };
-    const agent = target.agent || 'claude';
-    const workspaceId = binding.workspaceId;
-    let r;
-    try {
-      if (target.sessionId && this.host.has('agent.resume')) {
-        r = await this.host.call('agent.resume', { workspaceId, agent, sessionId: target.sessionId });
-      } else {
-        // prompt 作为首条消息交给 composer；宿主等就绪最长 1 分钟
-        const { text } = clampText(firstText || '', 4096);
-        r = await this.host.call('agent.launch', {
-          workspaceId, agent, ...(text ? { prompt: text } : {}),
-        });
-      }
-    } catch (err) {
-      this.log.warn(`agent launch/resume 失败：${describeError(err)}`);
-      return { terminalId: '', error: describeError(err) };
-    }
-    const terminalId = r?.terminalId || '';
-    if (!terminalId) return { terminalId: '', error: '宿主未返回 terminalId' };
-    return { terminalId, firstPromptSent: !target.sessionId && !!(firstText || '').trim() };
-  }
-}
-
 // ---------------------------------------------------------------------------
 // 消息路由
 // ---------------------------------------------------------------------------
 
 class MsgRouter {
-  constructor({ host, config, tables, pool, sender, launcher, log }) {
+  constructor({ host, config, tables, pool, sender, log }) {
     this.host = host;
     this.cfg = config;
     this.tables = tables;
     this.pool = pool;
     this.sender = sender;
-    this.launcher = launcher;
     this.log = log;
     this.dedup = new Deduper(config.dedupeTtlMs);
   }
@@ -1077,24 +1222,8 @@ class MsgRouter {
 
     const { binding, text, via } = route;
 
-    // agent 型绑定：首次投递需拉起/恢复 agent 会话拿到 terminalId；prompt 已随 launch 送达的不重复注入
-    let terminalId = binding.terminalId;
-    let firstPromptSent = false;
-    if ((binding.target?.kind === 'agent') && !terminalId) {
-      const launched = await this.launcher.ensure(binding, text);
-      if (!launched.terminalId) {
-        await this.pool.respond(botKey, reqId, `[${binding.workspaceName}] agent 启动失败：${launched.error ?? '未知原因'}`);
-        return;
-      }
-      terminalId = launched.terminalId;
-      firstPromptSent = !!launched.firstPromptSent;
-      await this.tables.bindings.setAgentTerminal(botKey, chatKey, binding.workspaceId, terminalId);
-      binding.terminalId = terminalId;
-    }
-
-    const r = firstPromptSent
-      ? { ok: true, via: 'agent-launch' }       // 首条已作为 agent.launch 的 prompt 送达
-      : await this.sender.send({ workspaceId: binding.workspaceId, terminalId, text });
+    const terminalId = binding.terminalId;
+    const r = await this.sender.send({ workspaceId: binding.workspaceId, terminalId, text });
     if (!r.ok) {
       await this.pool.respond(botKey, reqId, `[${binding.workspaceName}] 投递失败：${r.error ?? r.code}`);
       if (r.code === 'not_focused' || r.code === 'action_failed') {
@@ -1219,8 +1348,12 @@ class EventPusher {
     this.lastPush = new Map();   // `${botKey}:${ws}:${state}` -> ts
   }
 
-  fmt(vars) {
-    const tpl = String(this.cfg.template ?? '');
+  /** group = done|blocked|waiting|running，按状态套模板；显式状态模板 > 自定义旧模板 > 内置模板。 */
+  fmt(vars, group = 'done') {
+    const customState = this.cfg.templates?.[group];
+    const customLegacy = typeof this.cfg.template === 'string' && this.cfg.template.trim()
+      && this.cfg.template !== DEFAULT_CONFIG.template ? this.cfg.template : null;
+    const tpl = String(customState || customLegacy || STATE_TEMPLATES[group]);
     return tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
   }
 
@@ -1264,26 +1397,55 @@ class EventPusher {
     const terminalId = p?.terminalId || targets[0].terminalId;
     const name = (await this.host.nameOf(wsId)) || p?.title || wsId;
 
-    let summary = '';
-    if (group === 'done' && terminalId) {
-      let out = await this.host.readTerminal(terminalId, this.cfg.resultLines);
+  let summary = '';
+  const wantChat = (this.cfg.push?.source || this.cfg.replySource || 'chat') === 'chat';
+  // Chat UI 的 lastAssistantMessage 是「已完成的那条回复」：只在 done 用它；
+  // running/blocked/waiting 用终端或固定文案，否则会把上一轮结果误标成当前进展。
+  const chatReply = wantChat && group === 'done'
+    ? await readChatUiReply({ paneKey: p?.paneKey, workspaceId: wsId, name, title: p?.title, log: this.log })
+    : null;
+
+  if (group === 'done') {
+    if (chatReply?.text) {
+      summary = formatChatReply(chatReply.text);
+    } else {
+      let out = terminalId ? await this.host.readTerminal(terminalId, this.cfg.resultLines) : null;
       if (!out?.text) {
-        // 绑定的终端可能已关闭：刷新一次该 worktree 的终端再读
+        // 绑定终端为空或已关闭：临时读该 worktree 的终端尾部，并把失效引用同步到现有终端。
         const terminals = await this.host.listTerminals(wsId);
-        const alt = terminals[0]?.id;
-        if (alt && alt !== terminalId) {
-          await this.tables.bindings.syncTerminals(wsId, terminals);
-          out = await this.host.readTerminal(alt, this.cfg.resultLines);
-        }
+        const alt = terminals.find((t) => t.id && t.id !== terminalId)?.id ?? terminals[0]?.id;
+        if (alt) out = await this.host.readTerminal(alt, this.cfg.resultLines);
+        await this.tables.bindings.syncTerminals(wsId, terminals);
       }
-      if (out?.text) summary = out.text.slice(-1500).trim();
+      if (out?.text) {
+        const cleaned = formatTerminalSummary(out.text, 1500);
+        summary = cleaned ? `**结果摘要**\n${cleaned}` : '';
+      }
       const outcome = p?.mainAgent?.outcome;
       if (outcome && outcome !== 'success') summary = `outcome: ${outcome}${summary ? `\n${summary}` : ''}`;
+      if (!summary) summary = '该 worktree 暂无可读取的终端输出，请在 Orca 中查看运行结果。';
+    }
     } else if (group === 'blocked') {
       summary = 'agent 正在等待授权/输入，请在 Orca 或企微回复推进。';
+    } else if (group === 'running') {
+      // 宿主事件不带「正在做什么」，只能读终端尾部作为当前进展；只取少量行避免刷屏。
+      let out = terminalId ? await this.host.readTerminal(terminalId, Math.min(this.cfg.resultLines, 20)) : null;
+      if (!out?.text) {
+        const terminals = await this.host.listTerminals(wsId);
+        const alt = terminals.find((t) => t.id && t.id !== terminalId)?.id ?? terminals[0]?.id;
+        if (alt) out = await this.host.readTerminal(alt, Math.min(this.cfg.resultLines, 20));
+        await this.tables.bindings.syncTerminals(wsId, terminals);
+      }
+      if (out?.text) {
+        const cleaned = formatTerminalSummary(out.text, 600, 6);
+        summary = cleaned ? `**当前进展**\n${cleaned}` : '';
+      }
+      if (!summary) summary = 'agent 正在执行，暂未读到可展示的终端输出。';
     }
 
-    const text = `${this.fmt({ workspace: name, state: STATE_LABEL[state] ?? state, summary })}\n[${name}]`;
+    const stateLabel = STATE_LABEL[state] ?? state;
+    // ⚠️ 指纹取前 80 字符：模板必须让 worktree 名出现在开头，才能靠引用回复定位。
+    const text = `${this.fmt({ workspace: name, state: stateLabel, summary: summary || '（无终端输出）' }, group)}\n[${name}]`;
     for (const b of targets) {
       // 每条绑定经自己 bot 的连接推送；指纹索引也按该 bot 作用域记录
       const r = await this.pool.send(b.botKey, b.chatKey, text);
@@ -1347,8 +1509,12 @@ function createActions({ host, config, tables, pool, sender }) {
       }
 
       case 'saveConfig': {
-        for (const k of ['gateway', 'heartbeatMs', 'acl', 'push', 'template', 'resultLines', 'stealFocus', 'groupMentionOnly', 'activeBot']) {
+        for (const k of ['gateway', 'heartbeatMs', 'acl', 'push', 'template', 'templates', 'resultLines', 'stealFocus', 'groupMentionOnly', 'activeBot', 'cliPath', 'userDataPath']) {
           if (k in params) config[k] = params[k];
+        }
+        // push 是整对象替换：收敛字段，避免面板漏传时 source 丢失
+        if (config.push && typeof config.push === 'object') {
+          config.push.source = config.push.source === 'terminal' ? 'terminal' : 'chat';
         }
         await saveAndSync();
         return { ok: true };
@@ -1356,13 +1522,31 @@ function createActions({ host, config, tables, pool, sender }) {
 
       // ---- 机器人管理 ----
       case 'addBot': {
-        const key = String(params.key || '').trim();
+        const bots = config.bots ?? [];
+        let key = String(params.key || '').trim();
+        if (!key) {
+          let n = 1;
+          while (bots.some((b) => b.key === `bot${n}`)) n++;
+          key = `bot${n}`;
+        }
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) return { ok: false, error: 'bot key 只能是字母数字、下划线、连字符（1-64）' };
-        if ((config.bots ?? []).some((b) => b.key === key)) return { ok: false, error: '该 bot key 已存在' };
-        config.bots = config.bots ?? [];
-        config.bots.push({ key, label: String(params.label || key).slice(0, 80), botId: String(params.botId || '').trim() });
+        if (bots.some((b) => b.key === key)) return { ok: false, error: '该 bot key 已存在' };
+        const label = String(params.label ?? '').trim();
+        const botId = String(params.botId ?? '').trim();
+        if (!label || !botId) return { ok: false, error: '名称和 BotID 都不能为空' };
+        const secret = typeof params.botSecret === 'string' ? params.botSecret.trim() : '';
+        if (secret) {
+          const protection = await host.secretsProtection();
+          if (protection === 'unavailable') {
+            return { ok: false, error: '系统没有可用的密钥库。请先启用凭据管理（Windows Credential Manager）。' };
+          }
+          try { await host.setSecretBy(key, secret); }
+          catch (err) { return { ok: false, error: `Secret 保存失败：${describeError(err)}` }; }
+        }
+        config.bots = bots;
+        config.bots.push({ key, label: label.slice(0, 80), botId });
         await saveAndSync();
-        return { ok: true, key };
+        return { ok: true, key, secretSaved: !!secret };
       }
 
       case 'updateBot': {
@@ -1464,26 +1648,26 @@ function createActions({ host, config, tables, pool, sender }) {
 
       case 'addBinding': {
         const botKey = botKeyOf(params);
-        const terminals = await host.listTerminals(params.workspaceId);
-        const kind = params.targetKind === 'agent' ? 'agent' : 'terminal';
-        const target = kind === 'agent'
-          ? { kind: 'agent', agent: String(params.agent || 'claude').slice(0, 64), sessionId: params.sessionId ? String(params.sessionId) : undefined, terminalId: '' }
-          : { kind: 'terminal', terminalId: params.terminalId || terminals[0]?.id || '' };
+        const chatKey = String(params.chatKey ?? '').trim();
+        const workspaceId = String(params.workspaceId ?? '').trim();
+        if (!chatKey || !workspaceId) return { ok: false, error: '会话标识和 worktree 都不能为空' };
+        const terminals = await host.listTerminals(workspaceId);
+        const target = { kind: 'terminal', terminalId: params.terminalId || terminals[0]?.id || '' };
         const ok = await bindings.add({
-          botKey, chatKey: params.chatKey,
-          workspaceId: params.workspaceId,
-          workspaceName: params.workspaceName ?? params.workspaceId,
+          botKey, chatKey,
+          workspaceId,
+          workspaceName: params.workspaceName ?? workspaceId,
           terminalId: target.terminalId,
           target,
           createdBy: 'panel',
         });
         if (!ok) return { ok: false, error: '该会话已绑定过这个 worktree' };
         // 多绑定时把短号清单推给该会话，用户才知道可以用 #2 定向
-        const list = await bindings.byBotChat(botKey, params.chatKey);
+        const list = await bindings.byBotChat(botKey, chatKey);
         if (list.length > 1 && pool.get(botKey)?.status === 'CONNECTED') {
-          await pool.send(botKey, params.chatKey, routeTableText(list, config.bots));
+          await pool.send(botKey, chatKey, routeTableText(list, config.bots));
         }
-        return { ok: true };
+        return { ok: true, terminalId: target.terminalId };
       }
 
       case 'removeBinding': {
@@ -1562,7 +1746,12 @@ export default async function activate(orca) {
 
   const saved = await host.get(K.CONFIG, {});
   const { config: migrated } = await migrateConfig(host, saved);
+  // 旧版 replySource 字段迁移到 push.source（deepMerge 会填满 push，需在合并前处理）
+  if (migrated?.replySource === 'terminal' && !migrated?.push?.source) {
+    migrated.push = { ...(migrated.push || {}), source: 'terminal' };
+  }
   const config = normalizeConfig(deepMerge(structuredClone(DEFAULT_CONFIG), migrated));
+  _cliConfig = config;   // CLI 旁路读取用（面板可覆盖 cliPath / userDataPath）
 
   const tables = {
     bindings: new BindingTable(host),
@@ -1585,8 +1774,7 @@ export default async function activate(orca) {
   await pool.sync();
 
   const sender = new TerminalSender({ host, config, log });
-  const launcher = new AgentLauncher({ host, log });
-  router = new MsgRouter({ host, config, tables, pool, sender, launcher, log });
+  router = new MsgRouter({ host, config, tables, pool, sender, log });
   const pusher = new EventPusher({ host, config, tables, pool, log });
   const action = createActions({ host, config, tables, pool, sender });
 
@@ -1651,9 +1839,24 @@ function normalizeConfig(config) {
     workspaceCreated: config.push.workspaceCreated !== false,
     agentDone: config.push.agentDone !== false,
     agentRunning: config.push.agentRunning === true,
+    source: config.push.source === 'terminal' ? 'terminal' : 'chat',
   };
+  delete config.replySource;
+  config.cliPath = typeof config.cliPath === 'string' ? config.cliPath.trim().slice(0, 512) : '';
+  config.userDataPath = typeof config.userDataPath === 'string' ? config.userDataPath.trim().slice(0, 512) : '';
   if (typeof config.template !== 'string' || !config.template.trim()) {
     config.template = DEFAULT_CONFIG.template;
+  }
+  // 状态化模板：只收敛脏值，不填默认值；缺省在 fmt 里按「自定义旧模板 → 内置状态模板」回退
+  if (!config.templates || typeof config.templates !== 'object' || Array.isArray(config.templates)) {
+    config.templates = {};
+  }
+  for (const k of Object.keys(STATE_TEMPLATES)) {
+    const v = config.templates[k];
+    // 旧面板会把缺省状态模板回退成旧单模板并保存固化；这类值视为“未定制”，
+    // 清掉让 fmt 回退到状态化内置模板。真正自定义过的文案（含非默认旧 template）保留。
+    if (typeof v === 'string' && v.trim() && v.trim() !== DEFAULT_CONFIG.template.trim()) config.templates[k] = v;
+    else delete config.templates[k];
   }
   config.resultLines = Math.max(1, Math.min(Number(config.resultLines) || 40, READ_MAX));
   config.heartbeatMs = Math.max(5000, Number(config.heartbeatMs) || 30000);

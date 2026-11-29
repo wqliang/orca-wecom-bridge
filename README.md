@@ -2,14 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A two-way bridge between multiple WeCom AI Bots (long-connection mode) and [Stably Orca](https://www.onorca.dev/) worktree sessions. Orca run results are pushed to WeCom automatically, and messages from WeCom are injected into the correct worktree terminal or managed agent session.
+A two-way bridge between multiple WeCom AI Bots (long-connection mode) and [Stably Orca](https://www.onorca.dev/) worktree sessions. Orca run results are pushed to WeCom automatically, and messages from WeCom are injected into the correct worktree terminal.
 
 ## Features
 
 - **Multiple bots**: each bot has its own long connection and OS-keychain Secret. Connections run in parallel without kicking each other, and bindings are scoped to `(bot, chat)` — the same person chatting with two bots stays fully isolated.
-- **Two delivery targets**: **terminal** bindings type commands into a shell; **agent** bindings manage a background terminal-surface agent session and feed WeCom messages into its composer. (Native chat UI panes cannot be injected — a host API boundary.)
-- **Results upstream**: agent status changes (done / failure / interruption, etc.) are pushed to WeCom as markdown messages with a summary of the terminal output.
-- **Commands downstream**: messages from WeCom single chats or group chats are injected into the selected target, with a stream acknowledgement returned.
+- **Terminal-only delivery**: every binding types commands into a selected worktree terminal. Legacy agent-type bindings are migrated to terminal bindings on load, keeping their already-backfilled terminalId. (Native chat UI panes have no injectable terminal — a host API boundary.)
+- **Results upstream**: agent status changes (done / failure / interruption, etc.) are pushed to WeCom as markdown messages. By default the summary is the **same clean Markdown shown in Orca's Chat UI**, read via the built-in `orca agent list/read` CLI (Host API exposes no chat API); it automatically falls back to a cleaned terminal tail when the CLI is unavailable. Switch back to terminal-only summaries with `push.source = "terminal"` in the panel.- **Commands downstream**: messages from WeCom single chats or group chats are injected into the selected target, with a stream acknowledgement returned.
 - **Multi-worktree routing isolation**: one chat can bind to multiple worktrees (same project's different branches or cross-project ones). Short codes, name prefixes, quoted replies, and an active pointer route precisely with zero cross-talk; short codes are scoped per `(bot, chat)`.
 - **Credential safety**: each bot's Secret is stored under its own key in the OS keychain, never in plain text; unavailable keychain fails explicitly, with no plain-text fallback.
 - **Visible failures**: cross-worktree delivery switches foreground focus first; if disabled or headless, the command is rejected with an explicit reason.
@@ -34,11 +33,8 @@ The first load requires approval and lists the requested capabilities. Please co
 2. Click **配置** on that bot and enter its Secret (stored under `wecom.botSecret.<key>` in the OS keychain), then **连接**. Add more bots as needed — they connect in parallel.
 3. Send any message to the bot in WeCom. It replies with your chat key (`single:<userid>` / `group:<chatid>`).
 4. In **Add binding**, select the target bot, chat key, worktree, and a target type:
-   - **Terminal** — inject into a chosen shell (a background terminal can be created for worktrees without one);
-   - **Agent** — choose an agent (`claude` / `codex` / …) and optionally a past session to resume. The first message is delivered as the agent's prompt; subsequent messages are typed into the managed agent terminal via `terminal.sendText`.
+   - Select a worktree and one of its terminals, or leave it at "first terminal" to auto-pick.
 5. Once bound, the bot pushes a short-code table (grouped by bot when several are configured), and you can send commands from WeCom directly.
-
-> Agent bindings talk to a plugin-managed background agent session in the same worktree and with the same agent account. It does **not** share context with an already-open chat UI pane — that is a host API boundary in Orca 1.4.269.
 
 ## Usage
 
@@ -61,22 +57,21 @@ The command palette provides `WeCom Bridge: Show Status` / `Connect` / `Disconne
 | Protocol acknowledgements | Subscribe, heartbeat, and send acknowledgements carry no `cmd` and are distinguished by `req_id` prefixes; replies use the `stream` message type; pushes consistently use `chatid` + `markdown`. |
 | Quote routing | Send acknowledgements contain no msgid, so quoted replies are matched against a normalized fingerprint of the push body. The fingerprint index is persisted per bot and survives worker reloads. |
 | Multiple connections | One `WeComConn` per bot in a `ConnPool`; the source bot is injected by the connection layer into every callback, so replies and card actions always go back through the correct connection. Bindings, active pointers, short codes and the dedupe key are all scoped to `(bot, chat)`. |
-| Agent bindings | `agent.launch({prompt})` / `agent.resume({sessionId})` starts or resumes a terminal-surface agent in the background; the returned terminalId is stored on the binding, and all later messages reuse the same proven `TerminalSender` path. |
+| Terminal-only bindings | All bindings use `TerminalSender`; legacy agent bindings are normalized to terminal type at load time, preserving their backfilled terminalId. No `agent.launch` / `agent.resume` calls. |
 | Focus injection | Orca's `terminal.sendText` only accepts terminals in the focused worktree; for cross-worktree delivery the plugin calls `terminal.focus`, waits for the target to become foreground, then injects. |
 | Panel bridge | The panel is an HTML fragment injected into Orca's frame shell and talks to the worker through `orca.plugin.request` / `orca.plugin.on`. It has no network access; all networking happens in the worker. |
 | Length and dedup | Injected text is truncated to 4000 characters (`sendText` limit is 4096); messages and events are deduplicated by msgid; the same worktree status is pushed at most once every 5 seconds. |
 
 ## Capabilities
 
-Ten capabilities are requested on installation:
+Nine capabilities are requested on installation:
 
 | Capability | Purpose |
 |---|---|
 | `workspace:read` | List workspaces and terminals, detect the focused one, and receive `workspace.created` events |
 | `agent:read` | Receive `agent.status.changed` events (requested as a pair by the host) |
-| `agent:launch` | Start / resume a background terminal-surface agent for agent-type bindings |
-| `terminal:read` | Read terminal tail output for completion summaries |
-| `terminal:send` | Inject WeCom commands into agent terminals; also required by `terminal.create` |
+| `terminal:read` | Read terminal tail output as a fallback summary when the Chat UI reply is unavailable |
+| `terminal:send` | Inject WeCom commands into worktree terminals; also required by `terminal.create` |
 | `workspace:write` | `terminal.focus`: Orca's `sendText` only affects the focused worktree, so cross-worktree injection must switch foreground first |
 | `storage:own` | Persist the binding table, chat active pointers, and push fingerprint index |
 | `secrets:own` | Store the bot Secret in the OS keychain instead of plain text |
@@ -90,26 +85,26 @@ End-to-end verified against Orca 1.4.269 and a real WeCom bot:
 - Long-connection authentication succeeds; the 30-second heartbeat ran through multiple cycles without reconnects.
 - The full chain works: inbound messages, panel binding, focus-switch injection, stream acknowledgements, status pushes, and quoted replies.
 - Four worktrees (including two branches of the same project and a cross-project one) were bound to a single chat and bot; short-code, active-pointer, and quote routing all hit the correct target with zero cross-talk on terminal read-back.
-- Self-tests: `node tools/router.selftest.mjs` 31/31, `node tools/worker.smoke.mjs` 72/72 (includes two parallel fake bots and agent-type bindings).
-- v1.1.0 additions are covered by automated tests only (two-bot isolation, per-bot secrets, `(bot,chat)` binding scope, agent launch/resume); live re-verification on the real host is pending the user's approval of the new `agent:launch` capability.
+- Self-tests: `node tools/router.selftest.mjs` 31/31, `node tools/worker.smoke.mjs` 127/127 (two parallel fake bots, per-bot secrets, `(bot,chat)` scope, legacy agent binding migration, no `agent.launch` calls).
+- v1.1.0 multi-bot and markdown push improvements were verified live on the real host; the terminal-only delivery mode and legacy binding migration are covered by automated tests. Completion summaries now strip Claude Code / Orca TUI chrome, normalize lists, and cap length before rendering as Markdown. The Chat UI reply path (match by `paneKey`, then worktree name/title; `agent read` fallback; `working` guard) is covered by injected-CLI smoke cases.
 
 ## Known limitations
 
 - Cross-worktree delivery requires switching Orca's foreground focus, which is a consequence of the host API. With "auto focus" disabled, commands to non-focused worktrees are rejected with an explicit reason.
 - Headless `orca serve` has no window to focus, so only the foreground worktree can receive commands (the panel shows a warning).
-- Completion summaries come from the last N lines of plain terminal text and may include TUI border characters.
-- Native chat UI sessions have no injectable terminalId. The plugin provides an equivalent channel by managing a terminal-surface agent session, which does not share context with an already-open chat pane.
+- Fallback summaries come from the last N lines of terminal text; TUI status lines and ANSI codes are filtered, but a highly custom terminal renderer may still leave some artifacts. Chat UI replies come from `agent list --json` / `agent read --json`; they need Orca's managed agent hooks enabled and the CLI reachable (auto-detected under `%LOCALAPPDATA%/Programs/orca/resources/bin`, overridable in the panel). Overlong replies are truncated to 1500 characters.
+- Native chat UI sessions have no injectable terminalId, so they cannot receive WeCom messages. Use a terminal (CLI) agent in the target worktree, and bind that terminal.
 
 ## Project structure
 
 ```
 orca-plugin.json            plugin manifest
 main.mjs                    worker: host adapter, ConnPool (one WS per bot), bindings and
-                            (bot,chat)-scoped routing, AgentLauncher, TerminalSender, event pushes
+                            (bot,chat)-scoped routing, TerminalSender, event pushes
 lib/ws-client.mjs           zero-dependency RFC6455 WebSocket client
 panel/index.html            Orca panel (HTML fragment)
 tools/router.selftest.mjs   routing self-tests (31 cases)
-tools/worker.smoke.mjs      end-to-end smoke tests (72 cases: multi-bot isolation + agent bindings)
+tools/worker.smoke.mjs      end-to-end smoke tests (127 cases: multi-bot isolation + migration + summary formatting + Chat UI CLI reply)
 tools/ws-live.mjs           gateway connectivity probe (development use)
 ```
 
