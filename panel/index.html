@@ -3,11 +3,27 @@
 <meta charset="utf-8">
 <style>
   :root{
-    --bg:var(--background-secondary, #F7F6F2); --surface:var(--background-primary, #FFFFFF);
-    --border:var(--border-tertiary, #D3D1C7); --fg:var(--foreground, #2C2C2A);
-    --fg2:var(--foreground-secondary, #5F5E5A);
-    --accent:#534AB7; --accent-bg:#EEEDFE; --ok:#0F6E56; --ok-bg:#E1F5EE;
+    /* Use Orca's injected theme variables (shadcn names). Fallbacks cover plain-browser preview. */
+    --bg:var(--background, #F7F6F2); --surface:var(--card, #FFFFFF);
+    --border:var(--border, #D3D1C7); --fg:var(--foreground, #2C2C2A);
+    --fg2:var(--muted-foreground, #5F5E5A);
+    --brand:var(--accent, #534AB7);
+    --ok:#0F6E56; --ok-bg:#E1F5EE;
     --warn:#854F0B; --warn-bg:#FAEEDA; --danger:#A32D2D; --danger-bg:#FCEBEB;
+    --status-bg:#EEEEEC; --td-border:#EFEEE9; --code-bg:#F1EFE8;
+    --on-brand:var(--accent-foreground, #FFFFFF);
+    /* Quiet chip background derived from the host accent, works in both light and dark themes. */
+    --accent-bg:color-mix(in srgb, var(--brand) 12%, var(--surface));
+  }
+  /* Dark adjustments only when no host variables are injected (plain browser / system dark preview). */
+  @media (prefers-color-scheme: dark){
+    :root:not([data-orca-theme]){
+      --bg:#1E1E1E; --surface:#252525; --border:#3A3A3A; --fg:#E8E8E6; --fg2:#A8A8A4;
+      --brand:#A9A2F5; --on-brand:#1E1E1E;
+      --ok:#5FD3AA; --ok-bg:#17382E; --warn:#E8B86D; --warn-bg:#3A2E17;
+      --danger:#F08A8A; --danger-bg:#3A1F1F; --status-bg:#333331; --td-border:#313130;
+      --code-bg:#2E2E2C;
+    }
   }
   *{box-sizing:border-box}
   html,body{margin:0}
@@ -18,12 +34,12 @@
   .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 6px}
   .card-head h2{margin:0}
   button.refresh-btn{border-color:var(--border);color:var(--fg2);padding:2px 9px;font-size:11px;line-height:1.5}
-  button.refresh-btn:hover{color:var(--accent);border-color:var(--accent)}
+  button.refresh-btn:hover{color:var(--brand);border-color:var(--brand)}
   button.busy{opacity:.6;cursor:wait}
   button.busy .ico{display:inline-block;animation:spin .8s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px}
-  .status{display:inline-block;font-size:11px;padding:2px 10px;border-radius:10px;background:#EEEEEC;color:var(--fg2)}
+  .status{display:inline-block;font-size:11px;padding:2px 10px;border-radius:10px;background:var(--status-bg);color:var(--fg2)}
   .status.ok{background:var(--ok-bg);color:var(--ok)}
   .status.warn{background:var(--warn-bg);color:var(--warn)}
   .status.bad{background:var(--danger-bg);color:var(--danger)}
@@ -31,15 +47,15 @@
   .row label{width:96px;color:var(--fg2);flex-shrink:0}
   input[type=text],input[type=password],input[type=number],select{flex:1;border:1px solid var(--border);
       border-radius:6px;padding:4px 8px;font:inherit;color:var(--fg);background:var(--surface);min-width:0}
-  button{font:inherit;font-size:12px;border:1px solid var(--accent);background:var(--surface);color:var(--accent);
+  button{font:inherit;font-size:12px;border:1px solid var(--brand);background:var(--surface);color:var(--brand);
       border-radius:6px;padding:3px 12px;cursor:pointer}
-  button.primary{background:var(--accent);color:#fff}
+  button.primary{background:var(--brand);color:var(--on-brand)}
   button.ghost{border-color:var(--border);color:var(--fg2)}
   button:disabled{opacity:.5;cursor:not-allowed}
   table{width:100%;border-collapse:collapse;font-size:12px}
   th{text-align:left;color:var(--fg2);font-weight:400;padding:3px 6px;border-bottom:1px solid var(--border)}
-  td{padding:5px 6px;border-bottom:1px solid #EFEEE9;word-break:break-all;vertical-align:middle}
-  .tag{font-size:11px;padding:1px 6px;border-radius:8px;background:var(--accent-bg);color:var(--accent)}
+  td{padding:5px 6px;border-bottom:1px solid var(--td-border);word-break:break-all;vertical-align:middle}
+  .tag{font-size:11px;padding:1px 6px;border-radius:8px;background:var(--accent-bg);color:var(--brand)}
   .tag.active{background:var(--ok-bg);color:var(--ok)}
   .code{font-size:11px;color:var(--fg2);font-family:ui-monospace,Consolas,monospace}
   .hint{font-size:11px;color:var(--fg2)}
@@ -55,7 +71,7 @@
       background:#fff;transition:left .15s}
   .switch.on::after{left:15px}
   .toggle-row{display:flex;align-items:center;justify-content:space-between;padding:3px 0;gap:8px}
-  code{background:#F1EFE8;border-radius:4px;padding:0 4px;font-size:11px}
+  code{background:var(--code-bg);border-radius:4px;padding:0 4px;font-size:11px}
 </style>
 
 <h1>WeCom Bridge <span id="status" class="status">加载中…</span></h1>

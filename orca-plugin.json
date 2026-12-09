@@ -19,21 +19,39 @@
   "screenshots": [
     {
       "path": "images/screenshot-overview.png",
-      "alt": "WeCom Bridge main panel with bot connections, chat bindings and push settings",
+      "alt": "WeCom Bridge main panel with bot connections, chat bindings and push settings (light theme)",
       "caption": "Bot connections, bindings and push settings at a glance",
       "theme": "light"
     },
     {
+      "path": "images/screenshot-overview-dark.png",
+      "alt": "WeCom Bridge main panel with bot connections, chat bindings and push settings (dark theme)",
+      "caption": "Bot connections, bindings and push settings at a glance",
+      "theme": "dark"
+    },
+    {
       "path": "images/screenshot-bot-form.png",
-      "alt": "Adding a WeCom bot with display name, BotID and Secret in WeCom Bridge",
+      "alt": "Adding a WeCom bot with display name, BotID and Secret in WeCom Bridge (light theme)",
       "caption": "Add multiple bots, each with its own BotID and Secret",
       "theme": "light"
     },
     {
+      "path": "images/screenshot-bot-form-dark.png",
+      "alt": "Adding a WeCom bot with display name, BotID and Secret in WeCom Bridge (dark theme)",
+      "caption": "Add multiple bots, each with its own BotID and Secret",
+      "theme": "dark"
+    },
+    {
       "path": "images/screenshot-bind-form.png",
-      "alt": "Binding a WeCom chat to an Orca worktree and terminal in WeCom Bridge",
+      "alt": "Binding a WeCom chat to an Orca worktree and terminal in WeCom Bridge (light theme)",
       "caption": "Bind a chat to a worktree terminal with one click",
       "theme": "light"
+    },
+    {
+      "path": "images/screenshot-bind-form-dark.png",
+      "alt": "Binding a WeCom chat to an Orca worktree and terminal in WeCom Bridge (dark theme)",
+      "caption": "Bind a chat to a worktree terminal with one click",
+      "theme": "dark"
     }
   ],
   "execution": "trusted-worker",
