@@ -4,7 +4,7 @@
   "id": "wecom-bridge",
   "publisher": "wqliang",
   "name": "WeCom Bridge",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "企业微信智能机器人（API 长连接）× Orca worktree 双向桥：运行结果推送到企微，企微消息注入 agent 终端",
   "author": {
     "name": "wqliang",
@@ -12,6 +12,30 @@
   },
   "repository": "https://github.com/wqliang/orca-wecom-bridge",
   "license": "Apache-2.0",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "WeCom Bridge panel showing multiple WeCom bots and worktree bindings in Orca"
+  },
+  "screenshots": [
+    {
+      "path": "images/screenshot-overview.png",
+      "alt": "WeCom Bridge main panel with bot connections, chat bindings and push settings",
+      "caption": "Bot connections, bindings and push settings at a glance",
+      "theme": "light"
+    },
+    {
+      "path": "images/screenshot-bot-form.png",
+      "alt": "Adding a WeCom bot with display name, BotID and Secret in WeCom Bridge",
+      "caption": "Add multiple bots, each with its own BotID and Secret",
+      "theme": "light"
+    },
+    {
+      "path": "images/screenshot-bind-form.png",
+      "alt": "Binding a WeCom chat to an Orca worktree and terminal in WeCom Bridge",
+      "caption": "Bind a chat to a worktree terminal with one click",
+      "theme": "light"
+    }
+  ],
   "execution": "trusted-worker",
   "main": "main.mjs",
   "engines": {
