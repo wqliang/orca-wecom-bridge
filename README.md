@@ -88,7 +88,7 @@ End-to-end verified against Orca 1.4.269 and a real WeCom bot:
 - Long-connection authentication succeeds; the 30-second heartbeat ran through multiple cycles without reconnects.
 - The full chain works: inbound messages, panel binding, focus-switch injection, stream acknowledgements, status pushes, and quoted replies.
 - Four worktrees (including two branches of the same project and a cross-project one) were bound to a single chat and bot; short-code, active-pointer, and quote routing all hit the correct target with zero cross-talk on terminal read-back.
-- Self-tests: `node tools/router.selftest.mjs` 31/31, `node tools/worker.smoke.mjs` 127/127 (two parallel fake bots, per-bot secrets, `(bot,chat)` scope, legacy agent binding migration, no `agent.launch` calls).
+- Self-tests: `node tools/router.selftest.mjs` 31/31, `node tools/worker.smoke.mjs` 131/131 (two parallel fake bots, per-bot secrets, `(bot,chat)` scope, legacy agent binding migration, no `agent.launch` calls).
 - v1.1.0 multi-bot and markdown push improvements were verified live on the real host; the terminal-only delivery mode and legacy binding migration are covered by automated tests. Completion summaries now strip Claude Code / Orca TUI chrome, normalize lists, and cap length before rendering as Markdown. The Chat UI reply path (match by `paneKey`, then worktree name/title; `agent read` fallback; `working` guard) is covered by injected-CLI smoke cases.
 
 ## Known limitations
@@ -107,7 +107,7 @@ main.mjs                    worker: host adapter, ConnPool (one WS per bot), bin
 lib/ws-client.mjs           zero-dependency RFC6455 WebSocket client
 panel/index.html            Orca panel (HTML fragment)
 tools/router.selftest.mjs   routing self-tests (31 cases)
-tools/worker.smoke.mjs      end-to-end smoke tests (127 cases: multi-bot isolation + migration + summary formatting + Chat UI CLI reply)
+tools/worker.smoke.mjs      end-to-end smoke tests (131 cases: multi-bot isolation + migration + summary formatting + Chat UI CLI reply)
 tools/ws-live.mjs           gateway connectivity probe (development use)
 ```
 

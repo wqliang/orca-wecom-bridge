@@ -9,8 +9,10 @@
 //     agent.status.changed / editor.typography.changed。                     —— shared/plugins/events
 //   · agent.state ∈ working | blocked | waiting | done；mainAgent.outcome ∈
 //     success | failure | cancellation | superseded | interruption | unconfirmed。
-//   · 事件里的 `workspaceId` 与 `workspace.list` 的 `id` **可能不同**，后者另给在 `workspaceListId`
-//     （host API 1.7+）。绑定表一律以 workspace.list 的 id 为准，事件里优先取 workspaceListId。
+//   · 事件里的 `workspaceId` 与 `workspace.list` 的 `id` 可能不同，另给一个 `workspaceListId`，
+//     但**哪个才是 workspace.list 的 id 随宿主版本不同**：1.4.x 实测 `workspaceId` 是复合 worktree id
+//     （= workspace.list 的 id），`workspaceListId` 却是内部 identity 串（`identity:wt2:local:<uuid>`）；
+//     更早版本反过来。绑定表一律以 workspace.list 的 id 为准 → 两个都试，谁能对上绑定/工作区列表就用谁。
 //   · **terminal.sendText 只接受“当前聚焦 worktree”里的终端**，否则抛
 //     `terminal is outside the active worktree`（1.4.269 仍在）。→ 跨 worktree 下行必须
 //     `terminal.focus` 先把目标切到前台，再注入。terminal.read 无此限制。
@@ -38,6 +40,7 @@
 import { MiniWebSocket } from './lib/ws-client.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 import { homedir as osHomedir } from 'node:os';
 
@@ -122,9 +125,16 @@ function defaultUserDataPath() {
 function defaultCliPath() {
   const home = process.env.USERPROFILE || process.env.HOME || osHomedir();
   const exe = process.platform === 'win32' ? 'orca.exe' : 'orca';
-  // 桌面版安装目录（实测 1.4.269）：<LOCALAPPDATA>/Programs/orca/resources/bin/orca.exe
-  const local = process.env.LOCALAPPDATA || pathJoin(home, 'AppData', 'Local');
-  return pathJoin(local, 'Programs', 'orca', 'resources', 'bin', exe);
+  if (process.platform === 'win32') {
+    // 桌面版安装目录（实测 1.4.269）：<LOCALAPPDATA>/Programs/orca/resources/bin/orca.exe
+    const local = process.env.LOCALAPPDATA || pathJoin(home, 'AppData', 'Local');
+    return pathJoin(local, 'Programs', 'orca', 'resources', 'bin', exe);
+  }
+  // Linux/macOS：优先用 Orca 自带的 CLI shim，其次回退到 PATH 上的 orca
+  const cfgHome = process.env.XDG_CONFIG_HOME || pathJoin(home, '.config');
+  const shim = pathJoin(cfgHome, 'orca', 'linux-orca-cli-shim', exe);
+  try { if (existsSync(shim)) return shim; } catch { /* ignore */ }
+  return exe;
 }
 
 async function invokeCli(args, envOverrides = {}) {
@@ -1357,16 +1367,32 @@ class EventPusher {
     return tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
   }
 
+  /**
+   * 事件里的两个 id 各版本含义不同（见文件头）：绑定表/工作区列表用的是 workspace.list 的 id。
+   * 两个候选都试：先看谁能对上台账里的绑定（O(1)，事件高频时也不打宿主），
+   * 再看谁在 workspace.list 里，都不认识就退回 workspaceId。
+   */
+  async eventWorkspaceId(p) {
+    const cands = [p?.workspaceId, p?.workspaceListId].filter((v) => typeof v === 'string' && v);
+    if (cands.length < 2) return cands[0] ?? null;
+    for (const c of cands) {
+      if ((await this.tables.bindings.byWorkspace(c)).length) return c;
+    }
+    const rows = await this.host.listWorkspaces().catch(() => []);
+    for (const c of cands) if (rows.some((w) => w.id === c)) return c;
+    return cands[0];
+  }
+
   async onWorkspaceCreated(p) {
     if (!this.cfg.push.workspaceCreated) return;
-    const wsId = p?.workspaceListId ?? p?.workspaceId;
+    const wsId = await this.eventWorkspaceId(p);
     const name = p?.branch || p?.path || wsId || '';
     const text = `新 worktree：${name}\n${p?.path ? `${p.path}\n` : ''}在 WeCom Bridge 面板绑定后即可从企微派活。`;
     await this.broadcast(text, wsId);
   }
 
   async onWorkspaceRemoved(p) {
-    const wsId = p?.workspaceListId ?? p?.workspaceId;
+    const wsId = await this.eventWorkspaceId(p);
     if (!wsId) return;
     const affected = await this.tables.bindings.byWorkspace(wsId);
     if (!affected.length) return;
@@ -1377,7 +1403,7 @@ class EventPusher {
   }
 
   async onAgentStatus(p) {
-    const wsId = p?.workspaceListId ?? p?.workspaceId;
+    const wsId = await this.eventWorkspaceId(p);
     if (!wsId) return;                                  // 无法定位 worktree 时不猜
     const state = p?.state;
     const group = groupOf(state);

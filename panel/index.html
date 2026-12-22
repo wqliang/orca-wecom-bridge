@@ -538,10 +538,11 @@
       return;                                          // 校验失败：保留表单，错误显示在按钮旁
     }
     const ws = (STATE && STATE.workspaces || []).find((w) => w.id === workspaceId);
-    const params = {
-      botKey, chatKey, workspaceId, workspaceName: ws && ws.name,
-      terminalId: $('selTerm').value || undefined,
-    };
+    // 注意：orca.plugin.request 会拒绝 undefined 字段（"input: Invalid input"），可选字段只能省略
+    const params = { botKey, chatKey, workspaceId };
+    if (ws && ws.name) params.workspaceName = ws.name;
+    const selTermVal = $('selTerm').value;
+    if (selTermVal) params.terminalId = selTermVal;
     const r = await act('addBinding', params);
     if (r && r.ok) {
       toggleForm('addBindForm', false);                // 成功后收起表单，不显示额外提示
@@ -555,10 +556,12 @@
     const chatKey = $('chatKey').value.trim();
     const workspaceId = $('selWs').value;
     if (!chatKey && !workspaceId) { $('err2').textContent = '先填会话标识或选 worktree'; return; }
-    const r = await act('testInject', {
-      botKey: $('selBot').value || undefined, chatKey, workspaceId,
-      text: $('testText').value.trim() || undefined,
-    });
+    const injectParams = { chatKey, workspaceId };
+    const selBotVal = $('selBot').value;
+    if (selBotVal) injectParams.botKey = selBotVal;
+    const testTextVal = $('testText').value.trim();
+    if (testTextVal) injectParams.text = testTextVal;
+    const r = await act('testInject', injectParams);
     $('err2').textContent = r && r.ok
       ? '已注入 ' + r.terminalId + (r.via === 'focus' ? '（已切前台）' : '（前台直投）')
       : (r && r.error) || '注入失败';
