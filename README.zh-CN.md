@@ -87,7 +87,7 @@ orca plugin install wqliang/orca-wecom-bridge
 - 长连接鉴权成功，30 秒心跳连续多轮无重连；
 - 入站消息、面板绑定、焦点切换注入、stream 回执、状态推送、引用回复全链路打通；
 - 同一 bot、同一会话绑定 4 个 worktree（含同项目两个分支与跨项目），短号 / 活跃指针 / 引用三路路由均精确命中，逐终端回读零串线；
-- 自测：`node tools/router.selftest.mjs` 31/31，`node tools/worker.smoke.mjs` 127/127（双 bot 并行、分键 Secret、`(机器人,会话)` 作用域、旧 agent 绑定迁移、全程不调用 `agent.launch`）。
+- 自测：`node tools/router.selftest.mjs` 31/31，`node tools/worker.smoke.mjs` 131/131（双 bot 并行、分键 Secret、`(机器人,会话)` 作用域、旧 agent 绑定迁移、全程不调用 `agent.launch`）。
 - v1.1.0 多 bot 与 markdown 推送改进已在真机复验；仅终端模式与旧绑定迁移由自动化用例覆盖。完成摘要现会过滤 Claude Code / Orca 的 TUI 状态行、统一列表符号并限制长度后再渲染为 Markdown。Chat UI 正文路径（先按 paneKey、再按 worktree 名/标题匹配；`agent read` 兜底；`working` 状态拒取）由注入假 CLI 的用例覆盖。
 
 ## 已知限制
@@ -106,7 +106,7 @@ main.mjs                    worker：宿主适配、ConnPool（每 bot 一条 WS
 lib/ws-client.mjs           零依赖 RFC6455 WebSocket 客户端
 panel/index.html            Orca 面板（HTML 片段）
 tools/router.selftest.mjs   路由逻辑自测（31 项）
-tools/worker.smoke.mjs      端到端冒烟（127 项：多 bot 隔离 + 迁移 + 摘要格式化 + Chat UI CLI 正文）
+tools/worker.smoke.mjs      端到端冒烟（131 项：多 bot 隔离 + 迁移 + 摘要格式化 + Chat UI CLI 正文）
 tools/ws-live.mjs           网关连通性探测（开发用）
 ```
 

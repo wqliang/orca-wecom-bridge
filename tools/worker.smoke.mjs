@@ -701,6 +701,35 @@ async function main() {
     st4.bots?.find((b) => b.key === 'default')?.status === 'CONNECTED' && st4.bots?.find((b) => b.key === 'ci')?.status === 'DISCONNECTED',
     JSON.stringify(st4.bots));
 
+  // Orca 1.4.x 事件 payload：workspaceId 才是 workspace.list 的 id（复合 worktree id），
+  // workspaceListId 是内部 identity 串（identity:wt2:local:<uuid>）。两个字段都不能定向依赖。
+  await act('addBinding', {
+    botKey: 'default', chatKey: 'single:u-shape', workspaceId: 'ws-b',
+    workspaceName: 'vue-spa-migration', terminalId: 't-b',
+  });
+  const shapePushBefore = sentFrames.filter((f) => f.cmd === 'aibot_send_msg').length;
+  emit('agent.status.changed', {
+    workspaceId: 'ws-b', workspaceListId: 'identity:wt2:local:e87134bb-f8a1-4d6b-aaab-237451b0e67a',
+    paneKey: 'tab:1', terminalId: 't-b', title: 'agent-b', state: 'blocked', receivedAt: Date.now(),
+    mainAgent: { state: 'blocked', stateStartedAt: Date.now() },
+  });
+  await wait(60);
+  const shapePushes = sentFrames.filter((f) => f.cmd === 'aibot_send_msg').slice(shapePushBefore);
+  check('1.4.x payload：workspaceId 对上绑定时仍推送', shapePushes.length > 0, `${shapePushBefore} → ${shapePushBefore + shapePushes.length}`);
+  check('1.4.x payload：推到 ws-b 的绑定会话', shapePushes.some((f) => f.body?.chatid === 'u-shape'),
+    JSON.stringify(shapePushes.map((f) => f.body?.chatid)));
+  const shapeText = shapePushes.at(-1)?.body?.markdown?.content ?? '';
+  check('1.4.x payload：推送含正确的 worktree 名', shapeText.includes('vue-spa-migration'), shapeText.slice(0, 120));
+  emit('workspace.removed', {
+    workspaceId: 'ws-b', workspaceListId: 'identity:wt2:local:e87134bb-f8a1-4d6b-aaab-237451b0e67a',
+    path: 'C:/repo/wt-b',
+  });
+  await wait(60);
+  const shapeState = await request('bridge.state');
+  check('1.4.x payload：workspace.removed 能解除绑定',
+    shapeState.bindings.some((b) => b.chatKey === 'single:u-shape') === false && shapeState.bindings.some((b) => b.chatKey === 'single:u1') === false,
+    JSON.stringify(shapeState.bindings.map((b) => `${b.chatKey}@${b.workspaceId}`)));
+
   deactivate();
   await wait(10);
   console.log(`\n${pass} passed, ${fail} failed`);
